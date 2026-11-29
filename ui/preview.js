@@ -1,0 +1,95 @@
+// Design checks only: "?screen=", "?waited=", "?preview=", "?orb=" and "?tab=" in the address show a
+// screen or a state without doing anything, so the look can be checked.
+import { $, state, note, setOrb } from './state.js';
+import { addApproval } from './cards.js';
+import { showTab, showMind } from './settings.js';
+import { setupKey, panelKey } from './setup.js';
+import { voiceNote } from './voiceui.js';
+import { stepAdd, stepFinish, stepsDone } from './steps.js';
+import { showActions } from './media.js';
+import { archiveExchange, speed } from './talk.js';
+
+export function applyPreviews(query) {
+  const preview = query.get('preview');
+  if (preview === 'allow') {
+    addApproval({ id: 'preview', kind: 'exec', summary: 'powershell -Command "Remove-Item C:\\Users\\you\\Desktop\\old-report.docx"' });
+  }
+  if (preview === 'allow-plugin') {
+    addApproval({ id: 'preview-plugin', kind: 'plugin', title: 'Send a message in Telegram', description: 'The Telegram add-on wants to send “See you at six” to Anna.', allowedDecisions: ['allow-once', 'allow-always', 'deny'] });
+  }
+  if (['listening', 'thinking', 'speaking'].includes(query.get('orb'))) {
+    setOrb(query.get('orb'));
+    $('orb').classList.add('live');
+    $('orb').style.setProperty('--level', '0.7');
+  }
+  if (query.get('tab')) showTab(query.get('tab'));
+  if (preview === 'models') {
+    const sample = { ok: true, provider: 'OpenAI', checked: true, voice: true, models: [
+      { model: 'a', label: 'GPT-6.1 Terra', note: 'Recommended. Passed every safety and quality check.', tested: true },
+      { model: 'b', label: 'GPT-6.1 Sol', note: 'More capable, about twice the price. Not yet put through the checks.' },
+      { model: 'c', label: 'GPT-6 Luna', note: 'Cheapest. Less careful: in testing it typed a password it was told not to.' }] };
+    $('setup-key').value = 'sk-proj-preview-preview-preview';
+    setupKey.show(sample);
+    panelKey.show({ ...sample, provider: 'Anthropic', voice: false });
+  }
+  if (preview === 'voice') {
+    $('examples').hidden = true;
+    $('mic').classList.add('on'); setOrb('listening');
+    $('said').textContent = 'Open my quarterly review presentation on slide five.';
+    $('reply').textContent = 'Slide five of the Quarterly Review is up, sir.';
+    voiceNote('Listening. Just speak; press the microphone again to end.');
+  }
+  if (preview === 'busy') {
+    $('tg-connect').classList.add('busy');
+    note('tg-message', 'Connecting to Telegram, this can take half a minute', 'working');
+    $('chrome-test').classList.add('busy');
+    note('chrome-message', 'Asking Chrome. Click Allow if it asks', 'working');
+  }
+  // Falcon part-way through a job, then finished, with made-up steps.
+  if (preview === 'work' || preview === 'worked') {
+    $('examples').hidden = true;
+    state.mindName = 'Claude Haiku 5.5'; showMind();
+    $('said').textContent = 'Find last month\'s invoice and make a short summary of it.';
+    stepAdd('Looking for the file', 'files');
+    stepFinish();
+    stepAdd('Reading Invoice October.pdf', 'files');
+    stepFinish();
+    stepAdd('Making the document', 'files');
+    if (preview === 'work') {
+      $('mind').classList.add('working'); setOrb('thinking');
+      $('reply').textContent = 'Making the document…';
+      $('reply').classList.add('waiting');
+    } else {
+      $('reply').textContent = 'The summary is on your desktop, sir: Invoice October summary.docx.';
+      stepsDone({ summary: { fast: false, steps: 3, ms: 14000 }, stopped: false, failed: false, russian: false });
+    }
+  }
+  if (preview === 'talk') {
+    $('said').textContent = 'Good morning, Falcon.';
+    $('reply').textContent = 'Good morning, sir. At your service.';
+    archiveExchange();
+    showActions(['Opened BBC News', 'Read top headline']);
+    archiveExchange();
+    $('examples').hidden = true;
+    $('said').textContent = 'Open my quarterly review presentation and go to slide 5.';
+    $('reply').textContent = 'Slide five of the Quarterly Review is up, sir.';
+    showActions(['Found Quarterly Review', 'Opened it in PowerPoint', 'Went to slide 5']);
+    for (const id of ['dot-voice', 'dot-telegram']) $(id).classList.add('on');
+  }
+  // How quickly the window has answered lately, from the speed marks kept on this PC.
+  if (preview === 'speed') {
+    $('examples').hidden = true;
+    $('said').textContent = 'How fast is the window?';
+    $('reply').textContent = speed.line();
+  }
+  // An answer cut off part-way, with the failure said under what had arrived.
+  if (preview === 'cut') {
+    $('examples').hidden = true;
+    $('said').textContent = 'Summarise the news for me.';
+    $('reply').textContent = 'The main story this morning is the new budget, which';
+    const line = document.createElement('div');
+    line.className = 'fail-line';
+    line.textContent = 'The answer was cut off, sir. What I had so far is above.';
+    $('reply').append(line);
+  }
+}

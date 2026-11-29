@@ -1,7 +1,10 @@
 // Falcon's Workshop window (self-repair plan, stage 3, section 8): the owner asks for a fix or a new
 // ability, sees the estimate, and follows the work as it happens: each step in plain words, every changed
 // line, the test results and the second opinion. Nothing changes in Falcon until he presses Approve.
+import { falcon, handedAsk, onUnauthorized, FalconError } from './bridge.js';
+
 const $ = (id) => document.getElementById(id);
+let askToFill = handedAsk;   // the request handed over from a conversation, used once
 const BUSY = ['preparing', 'writing', 'testing', 'reviewing', 'fixing', 'switching'];
 const PHASES = {
   preparing: 'Getting ready', writing: 'Writing the change', testing: 'Testing the change', reviewing: 'A second AI is checking the change',
@@ -14,6 +17,8 @@ let shownSteps = '';   // what the step list and the changed files show now, so 
 let shownDiff = '';
 
 function note(id, text, kind = '') { $(id).textContent = text; $(id).className = `message ${kind}`; }
+// The server's own reason when it gave one (or the time ran out); otherwise the plain sentence.
+const reach = (error) => (error instanceof FalconError && error.reason !== 'network' ? error.message : 'Falcon could not be reached.');
 const seconds = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 
 async function showAsk() {
@@ -21,7 +26,7 @@ async function showAsk() {
   $('ask').hidden = false;
   $('start').disabled = true;
   let info;
-  try { info = await window.falcon.repair(); } catch { return note('ask-message', 'Falcon could not be reached.', 'bad'); }
+  try { info = await falcon.repair(); } catch (error) { return note('ask-message', reach(error), 'bad'); }
   if (!info.choice) {
     $('cost').textContent = 'Falcon needs an OpenAI or OpenRouter key for coding. Add one in Settings, under AI key.';
     $('agree').disabled = true;
@@ -33,10 +38,10 @@ async function showAsk() {
   $('agree').onchange = ready;
   $('request').oninput = ready;
   // Handed over from a conversation with Falcon: the request is filled in; he only has to agree to the cost.
-  if (window.falconAsk && !$('request').value) {
-    $('request').value = window.falconAsk;
+  if (askToFill && !$('request').value) {
+    $('request').value = askToFill;
     note('ask-message', 'Falcon filled this in from your conversation. Check it, agree to the cost, and press Start.', 'ok');
-    window.falconAsk = '';
+    askToFill = '';
   }
   ready();
   ($('request').value ? $('agree') : $('request')).focus();
@@ -46,12 +51,12 @@ $('start').addEventListener('click', async () => {
   $('start').disabled = true;
   note('ask-message', 'Starting', 'working');
   try {
-    const r = await window.falcon.repairStart($('request').value, $('agree').checked);
+    const r = await falcon.repairStart($('request').value, $('agree').checked);
     if (!r.ok) { $('start').disabled = false; return note('ask-message', r.error, 'bad'); }
     note('ask-message', '');
     $('agree').checked = false;
-    render((await window.falcon.repair()).status);
-  } catch { $('start').disabled = false; note('ask-message', 'Falcon could not be reached.', 'bad'); }
+    render((await falcon.repair()).status);
+  } catch (error) { $('start').disabled = false; note('ask-message', reach(error), 'bad'); }
 });
 
 function render(s) {
@@ -155,19 +160,19 @@ async function act(button, work, done) {
     const r = await work();
     if (!r.ok) note('w-message', r.error, 'bad');
     else if (done) note('w-message', done, 'ok');
-  } catch { note('w-message', 'Falcon could not be reached.', 'bad'); } finally { button.disabled = button === $('w-approve') && Boolean(current?.blocked); }
+  } catch (error) { note('w-message', reach(error), 'bad'); } finally { button.disabled = button === $('w-approve') && Boolean(current?.blocked); }
 }
-$('w-stop').addEventListener('click', () => act($('w-stop'), () => window.falcon.repairStop()));
-$('w-refuse').addEventListener('click', () => act($('w-refuse'), () => window.falcon.repairRefuse()));
+$('w-stop').addEventListener('click', () => act($('w-stop'), () => falcon.repairStop()));
+$('w-refuse').addEventListener('click', () => act($('w-refuse'), () => falcon.repairRefuse()));
 // The changed Falcon in a window of its own, before deciding: a copy of the chats, and nothing that changes anything.
-$('w-preview').addEventListener('click', () => act($('w-preview'), () => window.falcon.repairPreview(), 'The preview opens in its own window in a few seconds. Close it when you have seen enough; nothing changes until you approve.'));
-$('w-approve').addEventListener('click', () => act($('w-approve'), () => window.falcon.repairApprove(), 'Falcon is switching to the new version and will open again in a moment.'));
+$('w-preview').addEventListener('click', () => act($('w-preview'), () => falcon.repairPreview(), 'The preview opens in its own window in a few seconds. Close it when you have seen enough; nothing changes until you approve.'));
+$('w-approve').addEventListener('click', () => act($('w-approve'), () => falcon.repairApprove(), 'Falcon is switching to the new version and will open again in a moment.'));
 $('w-new').addEventListener('click', () => { current = null; $('request').value = ''; showAsk(); });
 $('w-details').addEventListener('click', async () => {
   const open = $('w-log').hidden;
   $('w-log').hidden = !open;
   $('w-details').textContent = open ? 'Hide details' : 'Show details';
-  if (open) { try { $('w-log').textContent = (await window.falcon.repairLog()).lines.join('\n') || 'Nothing yet.'; } catch { /* leave it */ } }
+  if (open) { try { $('w-log').textContent = (await falcon.repairLog()).lines.join('\n') || 'Nothing yet.'; } catch { /* leave it */ } }
 });
 
 // ---- The owner's own changes (stage 4) ----
@@ -176,7 +181,7 @@ const CHANGE_STATE = {
 };
 async function showMine() {
   let r;
-  try { r = await window.falcon.personal(); } catch { return; }
+  try { r = await falcon.personal(); } catch { return; }
   const list = r.changes;
   $('mine-empty').hidden = list.length > 0;
   $('mine-off').hidden = !list.some((c) => c.on);
@@ -211,28 +216,31 @@ async function showMine() {
 async function setMine(id, on) {
   note('mine-message', 'Rebuilding Falcon with your choice and testing it', 'working');
   try {
-    const r = await window.falcon.setPersonal(id, on);
+    const r = await falcon.setPersonal(id, on);
     if (!r.ok) note('mine-message', r.error, 'bad');
-  } catch { note('mine-message', 'Falcon could not be reached.', 'bad'); }
+  } catch (error) { note('mine-message', reach(error), 'bad'); }
 }
 async function adaptMine(change) {
   let info;
-  try { info = await window.falcon.repair(); } catch { return note('mine-message', 'Falcon could not be reached.', 'bad'); }
+  try { info = await falcon.repair(); } catch (error) { return note('mine-message', reach(error), 'bad'); }
   if (!info.choice) return note('mine-message', 'Falcon needs an OpenAI or OpenRouter key for coding. Add one in Settings, under AI key.', 'bad');
   if (!window.confirm(`Ask Falcon to adapt “${change.title}” to this version?\n\nDone by ${info.choice.tool} with ${info.choice.label}. It usually costs ${info.estimate}.`)) return;
   try {
-    const r = await window.falcon.adaptPersonal(change.id, true);
+    const r = await falcon.adaptPersonal(change.id, true);
     if (!r.ok) return note('mine-message', r.error, 'bad');
     note('mine-message', '');
-    render((await window.falcon.repair()).status);
+    render((await falcon.repair()).status);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  } catch { note('mine-message', 'Falcon could not be reached.', 'bad'); }
+  } catch (error) { note('mine-message', reach(error), 'bad'); }
 }
 $('mine-off').addEventListener('click', () => setMine('all', false));
 $('mine-on').addEventListener('click', () => setMine('all', true));
 showMine();
 
-window.falcon.listen({
+// An old window key: only a fresh window helps, so say so where the owner is looking.
+onUnauthorized((line) => { note('ask-message', line, 'bad'); note('w-message', line, 'bad'); note('mine-message', line, 'bad'); });
+
+falcon.listen({
   repair: (s) => { if (s && (!current || s.id === current.id || BUSY.includes(s.phase))) render(s); if (s?.phase === 'approved') showMine(); },
   personal: ({ phase, error }) => {
     if (phase === 'switching') note('mine-message', 'Rebuilding Falcon with your choice and testing it', 'working');
@@ -240,8 +248,16 @@ window.falcon.listen({
     if (phase === 'failed') note('mine-message', error || 'That could not be done.', 'bad');
     showMine();
   },
+}, {
+  // The feed is open again (after Falcon restarted, say): catch up on a repair that moved on meanwhile.
+  open: () => {
+    falcon.repair().then((info) => {
+      const s = info.status;
+      if (s && (s.id === current?.id || BUSY.includes(s.phase) || ['ready', 'failed'].includes(s.phase))) render(s);
+    }).catch(() => {});
+  },
 });
-window.falcon.repair().then((info) => {
+falcon.repair().then((info) => {
   const s = info.status;
   // A repair in progress, or one waiting for a decision, is shown; a finished one gives way to a new request.
   render(s && (BUSY.includes(s.phase) || ['ready', 'failed'].includes(s.phase)) ? s : null);

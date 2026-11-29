@@ -33,10 +33,71 @@ test('direct line: greets the engine as a local helper asking only for what a co
   await line.connect();
   const [method, params] = seen[0];
   assert.equal(method, 'connect');
-  assert.deepEqual(params.scopes, ['operator.read', 'operator.write'], 'no approval or admin rights are asked for');
+  assert.deepEqual(params.scopes, ['operator.read', 'operator.write', 'operator.approvals'], 'approvals, but never admin rights');
   assert.equal(params.auth.token, 'secret');
   assert.deepEqual([params.client.id, params.client.mode], ['gateway-client', 'backend']);
   line.close();
+});
+
+test('direct line: waiting approvals are loaded after the greeting, pushes and settlements are passed on, answers use approval.resolve', async () => {
+  const { FakeSocket, sockets, seen } = fakeEngine((method, params, engine, reply) => {
+    if (method === 'exec.approval.list') reply(true, [{ id: 'exec-aaaa-1111', approvalKind: 'exec', request: { command: 'whoami' }, createdAtMs: 1, expiresAtMs: 2 }]);
+    if (method === 'plugin.approval.list') reply(true, [{ id: 'plugin:bbbb-2222', approvalKind: 'plugin', request: { title: 'Pay' } }]);
+    if (method === 'approval.resolve') reply(true, { applied: true, approval: { id: params.id } });
+  });
+  const line = createDirectLine({ readGateway: () => ({ port: 1, token: 't' }), WebSocketImpl: FakeSocket });
+  const got = [];
+  line.onApprovals({ requested: (item, kind) => got.push(['requested', item.id, kind]), resolved: (id) => got.push(['resolved', id]), synced: (ids) => got.push(['synced', [...ids].sort()]) });
+  assert.equal(line.approvalsLive(), false);
+  await line.connect();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(seen.slice(1, 3).map(([m]) => m), ['exec.approval.list', 'plugin.approval.list']);
+  assert.deepEqual(got.splice(0), [['requested', 'exec-aaaa-1111', 'exec'], ['requested', 'plugin:bbbb-2222', 'plugin'], ['synced', ['exec-aaaa-1111', 'plugin:bbbb-2222']]]);
+  assert.equal(line.approvalsLive(), true, 'pushes can be trusted now');
+  const engine = sockets[0];
+  engine.event('exec.approval.requested', { id: 'exec-cccc-3333', request: { command: 'dir', sessionKey: 'agent:falcon:cron:x' } });
+  engine.event('plugin.approval.requested', { id: 'plugin:dddd-4444', request: { title: 'Send' } });
+  engine.event('exec.approval.resolved', { id: 'exec-cccc-3333', decision: 'deny' });
+  engine.event('plugin.approval.removed', { id: 'plugin:dddd-4444' });
+  engine.event('plugin.approval.resolved', { id: 'plugin:bbbb-2222', decision: 'allow-once' });
+  assert.deepEqual(got.splice(0), [['requested', 'exec-cccc-3333', 'exec'], ['requested', 'plugin:dddd-4444', 'plugin'], ['resolved', 'exec-cccc-3333'], ['resolved', 'plugin:dddd-4444'], ['resolved', 'plugin:bbbb-2222']]);
+  await line.resolveApproval({ id: 'plugin:bbbb-2222', kind: 'plugin', decision: 'allow-once' });
+  assert.deepEqual(seen.at(-1), ['approval.resolve', { id: 'plugin:bbbb-2222', kind: 'plugin', decision: 'allow-once' }]);
+  line.close();
+  assert.equal(line.approvalsLive(), false);
+});
+
+test('direct line: an older engine without approval.resolve gets the per-kind method; a refused approvals scope is not asked again', async () => {
+  const { FakeSocket, seen } = fakeEngine((method, params, engine, reply) => {
+    if (method === 'approval.resolve') reply(false, { message: 'unknown method: approval.resolve' });
+    if (method === 'exec.approval.resolve') reply(true, { ok: true });
+    if (method.endsWith('.list')) reply(true, []);
+  });
+  const line = createDirectLine({ readGateway: () => ({ port: 1, token: 't' }), WebSocketImpl: FakeSocket });
+  line.onApprovals({ requested() {}, resolved() {} });
+  await line.resolveApproval({ id: 'exec-aaaa-1111', kind: 'exec', decision: 'deny' });
+  assert.deepEqual(seen.at(-1), ['exec.approval.resolve', { id: 'exec-aaaa-1111', decision: 'deny' }]);
+  line.close();
+
+  // An engine that refuses the greeting with the approvals scope: the next greeting leaves it out.
+  let greetings = 0;
+  class Refusing {
+    constructor() { queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'event', event: 'connect.challenge', payload: {} }) })); }
+    send(text) {
+      const frame = JSON.parse(text);
+      if (frame.method !== 'connect') return;
+      greetings += 1;
+      const ok = !frame.params.scopes.includes('operator.approvals');
+      queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: 'res', id: frame.id, ok, ...(ok ? { payload: { type: 'hello-ok' } } : { error: { message: 'scope not allowed' } }) }) }));
+    }
+    close() { queueMicrotask(() => this.onclose?.({ code: 1000 })); }
+  }
+  const strict = createDirectLine({ readGateway: () => ({ port: 1, token: 't' }), WebSocketImpl: Refusing });
+  await assert.rejects(strict.connect());
+  await strict.connect();
+  assert.equal(greetings, 2);
+  assert.equal(strict.approvalsLive(), false, 'without the scope the window keeps polling the command line');
+  strict.close();
 });
 
 test('direct line: the answer arrives piece by piece, steps are announced, passages around a step are kept apart', async () => {

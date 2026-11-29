@@ -1,13 +1,24 @@
-// Keep a copy in memory and send snapshots in order to Falcon's local server.
-function createChats(storage, makeId = () => crypto.randomUUID(), report = () => {}) {
+// Adapted from Nod src/web/hooks/use-app-state.ts (Apache-2.0); changed: the one-save-in-flight pattern rewritten for Falcon's chat history without React
+// Keep a copy in memory and send snapshots to Falcon's local server. At most one save is in flight: changes
+// made meanwhile are sent as one more snapshot, taken when that save ends, so a long answer never queues
+// many whole-history uploads.
+export function createChats(storage, makeId = () => crypto.randomUUID(), report = () => {}) {
   let chats = [];
   let active = makeId();
-  let queue = Promise.resolve();
+  let running = null;
+  let changed = false;
+  const run = async () => {
+    while (changed) {
+      changed = false;
+      const snapshot = JSON.parse(JSON.stringify(chats));
+      try { await storage.save(snapshot); report(''); } catch { report('Chats could not be saved. Check disk space and try again.'); }
+    }
+    running = null;
+  };
   const save = () => {
-    const snapshot = JSON.stringify(chats);
-    queue = queue.catch(() => {}).then(() => storage.save(JSON.parse(snapshot)))
-      .then(() => report(''), () => report('Chats could not be saved. Check disk space and try again.'));
-    return queue;
+    changed = true;
+    if (!running) running = run();
+    return running;
   };
   return {
     // An unusable history leaves an empty one in memory, so Falcon keeps working.
@@ -26,6 +37,7 @@ function createChats(storage, makeId = () => crypto.randomUUID(), report = () =>
     },
     answer: (text, extra = {}) => { const exchange = chats.find((c) => c.id === active)?.exchanges.at(-1); if (exchange) { Object.assign(exchange, { answer: text }, extra); save(); } },
     media: (chatId, index, items, text) => { const exchange = chats.find((c) => c.id === chatId)?.exchanges[index]; if (exchange) { exchange.media = [...(exchange.media || []), ...items]; if (text) exchange.mediaText = text; save(); } },
-    flush: () => queue,
+    // Resolves once the last write has finished.
+    flush: () => running || Promise.resolve(),
   };
 }

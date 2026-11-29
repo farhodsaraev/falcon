@@ -13,7 +13,7 @@ Two steps, no commentary in between.
 "{{NODE}}" "{{SKILL_DIR}}/screenshot.mjs"
 ```
 
-It prints `{"ok":true,"path":".../screen.jpg","width":1600,"height":1000}`.
+It prints `{"ok":true,"path":"/Users/.../.openclaw/media/screen/screen-20261129-142501-123.jpg","width":1600,"height":1000,"capturedAt":"2026-11-29T09:25:01.123Z"}`. Each picture has a new name and is deleted at the next capture or after 10 minutes, so always use the `path` of the latest capture, never an older one.
 
 2. Look at the image at that `path` with your image-viewing tool, then answer.
 

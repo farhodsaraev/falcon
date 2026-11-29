@@ -2,5 +2,7 @@
   "apps: without a Mac it says so instead of trying to run",
   "the portable Git is installed only from Git for Windows, only with a matching checksum",
   "a wrong checksum, no checksum, or a download from elsewhere is refused and nothing is installed",
-  "signing in with ChatGPT instead of a key: the engine is set up without one, stopped for the sign-in window, and started again"
+  "signing in with ChatGPT instead of a key: the engine is set up without one, stopped for the sign-in window, and started again",
+  "the engine still documents every setting, hook and command Falcon uses",
+  "the engine still creates the \"Proactive check\" job that Falcon switches off"
 ]

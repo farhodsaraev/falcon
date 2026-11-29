@@ -37,6 +37,12 @@ test('the pack installs into a workspace and can be re-run without duplicating i
   assert.ok(agents.includes(path.join(ws, 'skills')), 'fast paths carry the real skills folder');
   assert.ok(!fs.existsSync(path.join(ws, 'BOOTSTRAP.md')));
   assert.match(fs.readFileSync(path.join(ws, 'SOUL.md'), 'utf8'), /Falcon/);
+  // The engine reads AGENTS.md, SOUL.md, IDENTITY.md and USER.md before every answer and cuts them off above
+  // 60,000 characters in total. Falcon's part, with the engine's own part (about 7,300 characters in
+  // 2026.11.5) and room for USER.md, must stay under 52,000, so rules can only grow by replacing lines.
+  const falconPart = agents.slice(agents.indexOf('<!-- falcon:start -->')).length;
+  const total = falconPart + fs.readFileSync(path.join(ws, 'SOUL.md'), 'utf8').length + fs.readFileSync(path.join(ws, 'IDENTITY.md'), 'utf8').length + 7300 + 2000;
+  assert.ok(total <= 52000, `the start files would total about ${total} characters (limit 52,000): shorten the rules`);
 
   for (const skill of ['files', 'presentations', 'screen', 'scout', ...(variant === 'mac' ? ['daily'] : [])]) {
     const text = fs.readFileSync(path.join(ws, 'skills', skill, 'SKILL.md'), 'utf8');
@@ -69,9 +75,9 @@ test('the pack installs into a workspace and can be re-run without duplicating i
   const approvals = firstRun.find((c) => c.args[0] === 'approvals' && c.args[1] === 'set').file;
   assert.equal(approvals.defaults.ask, 'on-miss');
   const patterns = approvals.agents['*'].allowlist.map((e) => e.pattern);
-  // Windows: 5 earlier scripts + scout.ps1 and its three Node scripts + the document maker and its wrapper + the apps helper + share-file and its wrapper;
+  // Windows: 5 earlier scripts + scout.ps1 and its three Node scripts + the document maker and its wrapper + the apps helper + share-file and its wrapper + trash.ps1;
   // Mac: 5 + the three scout scripts + the document maker + the apps helper + share-file
-  assert.equal(patterns.length, variant === 'windows' ? 14 : 11);
+  assert.equal(patterns.length, variant === 'windows' ? 15 : 11);
   assert.ok(!once.some((c) => c.startsWith('approvals allowlist add')), 'nothing needed adding one by one');
   // Settings that stop unasked spending and close holes ride in the same batch.
   assert.equal(settings['plugins.entries.memory-core.config.dreaming.enabled'], false, 'no nightly dream diary');
@@ -166,7 +172,7 @@ test('if the engine refuses the batches, Falcon falls back to one setting at a t
   assert.ok(calls.includes('config set gateway.http.endpoints.chatCompletions.enabled true'));
   assert.ok(calls.includes('config set tools.web.search.provider parallel-free'));
   assert.ok(calls.includes('approvals set --gateway --stdin'));
-  assert.equal(calls.filter((c) => c.startsWith('approvals allowlist add')).length, variant === 'windows' ? 14 : 11);
+  assert.equal(calls.filter((c) => c.startsWith('approvals allowlist add')).length, variant === 'windows' ? 15 : 11);
   fs.rmSync(ws, { recursive: true, force: true });
 });
 

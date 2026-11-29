@@ -52,6 +52,7 @@ Falcon files with adapted code. Each file starts with a line in this form:
 
     falcon-agent/engine-addon/redact.js
     falcon-agent/skills-windows/apps/apps.ps1
+    falcon-agent/skills-windows/files/trash.ps1
     installer/install.ps1
     scripts/release.mjs
     src/app/failures.js
@@ -59,8 +60,14 @@ Falcon files with adapted code. Each file starts with a line in this form:
     src/app/repair.js
     src/app/server.js
     src/app/updater.js
+    ui/bridge.js
+    ui/chats.js
+    ui/lib/draft.js
+    ui/lib/follow.js
+    ui/lib/mic.js
 
 Falcon files with adapted prompt wording. These files have no header line,
 because the AI model reads them:
 
-    (none yet)
+    falcon-agent/AGENTS.falcon.md
+    falcon-agent/SOUL.md

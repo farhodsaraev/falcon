@@ -7,9 +7,9 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File apps.ps1 -Do close -Name "Notepad"
 # Apps are found the way the Start menu lists them, so desktop and Store apps both work. Uninstallers,
 # setup and repair entries are never started.
-# Adapted from Nod src/server/computer-use.ts (Apache-2.0); changed: systemShortcut() rewritten in PowerShell for apps.ps1, plus Falcon's Run-box, password-box and foreground-window checks.
+# Adapted from Nod src/server/computer-use.ts and src/web/lib/app-search.ts (Apache-2.0); changed: systemShortcut() rewritten in PowerShell for apps.ps1, plus Falcon's Run-box, password-box and foreground-window checks; searchApps ranking rewritten in PowerShell for Find-App, accepting only a single best match.
 param(
-  [ValidateSet("open", "focus", "running", "installed", "close", "type", "click", "keys", "scroll", "wallpaper", "check-shortcut")][string]$Do = "open",
+  [ValidateSet("open", "focus", "running", "installed", "close", "type", "click", "keys", "scroll", "wallpaper", "check-shortcut", "check-find")][string]$Do = "open",
   [string]$Path = "",            # for -Do wallpaper: a picture file to use; without it, the next built-in picture
   [string]$Name = "",
   [string]$Text = "",
@@ -69,13 +69,87 @@ $unsafe = '(?i)\b(uninstall|uninstaller|setup|repair|remove|deinstall|unins\d*)\
 function Installed {
   Get-StartApps | Where-Object { $_.Name -notmatch $unsafe -and $_.AppID -notmatch $unsafe }
 }
-function Find-App([string]$want) {
-  $apps = @(Installed)
+# A slightly misheard name ("exel", "spotfy") still finds the app: names are compared without accents
+# (NFKD, marks removed), then one letter away (or two letters swapped) for words of 4 or more letters,
+# then as an abbreviation. Only a single best match is accepted; otherwise the caller lists the choices.
+function Normalize-Name([string]$value) {
+  $d = $value.Normalize([Text.NormalizationForm]::FormKD)
+  $b = New-Object System.Text.StringBuilder
+  foreach ($c in $d.ToCharArray()) {
+    $cat = [Globalization.CharUnicodeInfo]::GetUnicodeCategory($c)
+    if ($cat -ne "NonSpacingMark" -and $cat -ne "SpacingCombiningMark" -and $cat -ne "EnclosingMark") { [void]$b.Append($c) }
+  }
+  return ($b.ToString().ToLowerInvariant() -replace '[^\p{L}\p{N}]+', ' ').Trim()
+}
+function Rest([string]$s, [int]$from) { if ($from -ge $s.Length) { return "" } return $s.Substring($from) }
+function Test-OneEditAway([string]$query, [string]$word) {
+  if ([Math]::Abs($query.Length - $word.Length) -gt 1) { return $false }
+  $i = 0
+  while ($i -lt [Math]::Min($query.Length, $word.Length) -and $query[$i] -ceq $word[$i]) { $i++ }
+  if ($query.Length -ne $word.Length) {
+    if ($query.Length -gt $word.Length) { return ((Rest $query ($i + 1)) -ceq (Rest $word $i)) }
+    return ((Rest $query $i) -ceq (Rest $word ($i + 1)))
+  }
+  if ((Rest $query ($i + 1)) -ceq (Rest $word ($i + 1))) { return $true }
+  return ($i + 1 -lt $query.Length -and $query[$i] -ceq $word[$i + 1] -and $query[$i + 1] -ceq $word[$i] -and (Rest $query ($i + 2)) -ceq (Rest $word ($i + 2)))
+}
+function Test-Abbreviation([string]$query, [string[]]$words) {
+  if ($query.Length -lt 4 -or $words.Count -lt 2) { return $false }
+  $initials = -join ($words[0..($words.Count - 2)] | ForEach-Object { $_[0] })
+  if (-not $query.StartsWith($initials, [StringComparison]::Ordinal)) { return $false }
+  $tail = $query.Substring($initials.Length)
+  $last = $words[-1]
+  if ($tail.Length -lt 3 -or $tail[0] -cne $last[0]) { return $false }
+  $position = 0
+  foreach ($letter in $tail.ToCharArray()) {
+    $next = $last.IndexOf($letter, $position)
+    if ($next -lt 0 -or $next - $position -gt 1) { return $false }
+    $position = $next + 1
+  }
+  return $true
+}
+function Get-AppRank([string]$name, [string]$query) {
+  # Lower is better; -1 means no match.
+  $terms = @($query -split ' ')
+  $words = @($name -split ' ')
+  if ($name -ceq $query) { return -2 }
+  if ($name.StartsWith($query, [StringComparison]::Ordinal)) { return -1 }
+  $ranks = foreach ($t in $terms) {
+    if ($words -ccontains $t) { 0 }
+    elseif (@($words | Where-Object { $_.StartsWith($t, [StringComparison]::Ordinal) }).Count) { 1 }
+    elseif ($name.Contains($t)) { 2 }
+    elseif ($t.Length -ge 4 -and @($words | Where-Object { Test-OneEditAway $t $_ }).Count) { 3 }
+    elseif (Test-Abbreviation $t $words) { 4 }
+    else { return 1e9 }
+  }
+  $ranks = @($ranks)
+  return (($ranks | Measure-Object -Maximum).Maximum * 100 + ($ranks | Measure-Object -Sum).Sum)
+}
+function Find-Close([string]$want, $apps) {
+  # Every app that matches the misheard name, best first (ties keep the Start menu's order).
+  $q = Normalize-Name $want
+  if (-not $q) { return @() }
+  $i = 0
+  return @($apps | ForEach-Object { [pscustomobject]@{ app = $_; rank = (Get-AppRank (Normalize-Name $_.Name) $q); index = $i++ } } |
+    Where-Object { $_.rank -lt 1e9 } | Sort-Object rank, index)
+}
+function Find-App([string]$want, $apps = $null) {
+  if ($null -eq $apps) { $apps = @(Installed) }
   $w = $want.Trim()
   $hit = $apps | Where-Object { $_.Name -ieq $w } | Select-Object -First 1
   if (-not $hit) { $hit = $apps | Where-Object { $_.Name -like "$w*" } | Sort-Object { $_.Name.Length } | Select-Object -First 1 }
   if (-not $hit) { $hit = $apps | Where-Object { $_.Name -like "*$w*" } | Sort-Object { $_.Name.Length } | Select-Object -First 1 }
+  if (-not $hit) {
+    $close = @(Find-Close $w $apps)
+    if ($close.Count -eq 1 -or ($close.Count -gt 1 -and $close[0].rank -lt $close[1].rank)) { $hit = $close[0].app }
+  }
   return $hit
+}
+function Similar-Apps([string]$want, $apps) {
+  $fuzzy = @(Find-Close $want $apps | ForEach-Object { $_.app.Name })
+  $start = $want.Substring(0, [Math]::Min(3, $want.Length))
+  $plain = @($apps | Where-Object { $_.Name -like "*$start*" } | ForEach-Object { $_.Name })
+  return @(($fuzzy + $plain) | Select-Object -Unique | Select-Object -First 5)
 }
 function Windows {
   Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |
@@ -177,6 +251,13 @@ switch ($Do) {
     # For the automatic checks only: which of these combinations (separated by ;) are system shortcuts.
     # It presses nothing.
     Say @{ ok = $true; results = @($Keys -split ';' | Where-Object { $_ } | ForEach-Object { @{ keys = $_; system = (Test-SystemShortcut $_) } }) }
+  }
+  "check-find" {
+    # For the automatic checks only: which app -Name would open among the made-up app names in -Text
+    # (separated by ;), with the same keep-out rule as the real list. It opens nothing.
+    $fake = @($Text -split ';' | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Name = $_; AppID = $_ } } | Where-Object { $_.Name -notmatch $unsafe })
+    $hit = Find-App $Name $fake
+    Say @{ ok = $true; name = $Name; app = $(if ($hit) { $hit.Name } else { $null }); similar = @(if (-not $hit) { Similar-Apps $Name $fake }) }
   }
   "wallpaper" {
     # Changes the desktop picture. With -Path, to that picture; without, to the next of the pictures that
@@ -312,9 +393,10 @@ switch ($Do) {
     if (-not $Name) { Fail "Say which app to open." }
     $already = Find-Window $Name
     if ($already) { Bring-Front $already; Say @{ ok = $true; app = $already.app; title = $already.title; alreadyOpen = $true } }
-    $app = Find-App $Name
+    $all = @(Installed)
+    $app = Find-App $Name $all
     if (-not $app) {
-      $close = @(Installed | Where-Object { $_.Name -like "*$($Name.Substring(0, [Math]::Min(3, $Name.Length)))*" } | Select-Object -First 5 | ForEach-Object { $_.Name })
+      $close = @(Similar-Apps $Name $all)
       Fail ("No app called $Name is installed." + $(if ($close.Count) { " Similar: " + ($close -join ", ") + "." } else { "" }))
     }
     Start-Process explorer.exe -ArgumentList "shell:AppsFolder\$($app.AppID)"

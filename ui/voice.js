@@ -2,7 +2,15 @@
 // The microphone goes out, Falcon's voice comes back, and interruptions are handled by the service.
 // When the user asks for something to be done, the voice calls Falcon's hands through the same
 // chat path the typed box uses, then speaks the result.
-(() => {
+import { falcon } from './bridge.js';
+import { plainSpeech } from './lib/plain.js';
+import { microphoneError, microphoneEnded } from './lib/mic.js';
+import { state, address, addressRu, openWorkshop } from './state.js';
+
+// The microphone problem in the owner's language (the one he last used), in Falcon's words.
+const micWords = () => ({ russian: state.lastRussian, address: state.lastRussian ? addressRu() : address() });
+
+export const falconVoice = (() => {
   const listeners = { state: () => {}, heard: () => {}, said: () => {}, error: () => {}, note: () => {}, actions: () => {}, level: () => {} };
   const handled = new Set();
   let bufferReports = false;
@@ -70,10 +78,10 @@
     } else {
       listeners.state('thinking');
       try {
-        await window.falcon.chat(request, {
+        await falcon.chat(request, {
           onDelta: (piece) => { result += piece; },
           onActions: (items) => listeners.actions(items),
-          onWorkshop: (request) => window.falconOpenWorkshop?.(request),
+          onWorkshop: (request) => openWorkshop(request),
           onError: (message) => { result = message; },
         });
       } catch {
@@ -121,10 +129,14 @@
     listeners.state('connecting');
     try {
       mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-    } catch {
+    } catch (error) {
       listeners.state('off');
-      return listeners.error('I cannot hear you: the microphone is not allowed. Allow it for Falcon and try again.');
+      // A microphone problem: the built-in voice would meet the same one, so it is not tried instead.
+      return listeners.error(microphoneError(error, micWords()), { microphone: true });
     }
+    // An unplugged headset or microphone ends the conversation with a plain sentence, not silence.
+    const track = mic.getAudioTracks()[0];
+    if (track) track.onended = () => { if (pc) { stop(); listeners.error(microphoneEnded(micWords()), { microphone: true }); } };
     try {
       pc = new RTCPeerConnection();
       audio = document.createElement('audio');
@@ -147,12 +159,12 @@
       pc.addEventListener('connectionstatechange', () => { if (pc && pc.connectionState === 'connected') clearTimeout(watchdog); });
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      const answer = await window.falcon.voiceSession(offer.sdp);
+      const answer = await falcon.voiceSession(offer.sdp);
       if (!answer.ok) throw new Error(answer.error);
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
       if (answer.setupPending) {
         // The service accepted only a bare connection: send Falcon's manner and his one function now.
-        const setup = await window.falcon.voiceSetup();
+        const setup = await falcon.voiceSetup();
         const sendSetup = () => send({ type: 'session.update', session: { type: 'realtime', instructions: setup.instructions, tools: setup.tools, tool_choice: 'auto' } });
         if (channel.readyState === 'open') sendSetup(); else channel.addEventListener('open', sendSetup, { once: true });
       }
@@ -174,13 +186,13 @@
     if (closing) setTimeout(() => closing.close().catch(() => {}), 700);   // let the chime finish
     try { channel?.close(); } catch { /* already closed */ }
     try { pc?.close(); } catch { /* already closed */ }
-    for (const track of mic?.getTracks() || []) track.stop();
+    for (const track of mic?.getTracks() || []) { track.onended = null; track.stop(); }
     if (audio) audio.srcObject = null;
     pc = null; channel = null; mic = null; audio = null;
     listeners.state('off');
   }
 
-  window.falconVoice = {
+  return {
     start,
     stop,
     active: () => Boolean(pc),
@@ -194,7 +206,7 @@
 // One turn at a time: he listens, works, speaks, then listens again. Press the microphone to stop;
 // pressing it while he speaks cuts him off.
 // ---------------------------------------------------------------------------------------------
-(() => {
+export const falconSpeech = (() => {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const synth = window.speechSynthesis;
   const listeners = { state: () => {}, heard: () => {}, said: () => {}, error: () => {}, actions: () => {}, level: () => {} };
@@ -205,7 +217,6 @@
   let turn = 0;
 
   const isRussian = (text) => /[а-яё]/i.test(text);
-  const address = () => (window.falconAddress ? window.falconAddress() : 'sir');
 
   // The calmest British voice this computer offers; a Russian one for Russian replies.
   function pickVoice(russian) {
@@ -247,10 +258,10 @@
     listeners.state('thinking');
     lang = isRussian(text) ? 'ru-RU' : 'en-GB';
     // Say a holding phrase if the answer is not ready quickly.
-    const holding = setTimeout(() => { if (on && mine === turn) speak(isRussian(text) ? `Одну минуту, ${address()}.` : `One moment, ${address()}.`); }, 2200);
+    const holding = setTimeout(() => { if (on && mine === turn) speak(isRussian(text) ? `Одну минуту, ${addressRu()}.` : `One moment, ${address()}.`); }, 2200);
     let answer = '';
     try {
-      await window.falcon.chat(text, {
+      await falcon.chat(text, {
         onDelta: (piece) => { answer += piece; },
         onActions: (items) => listeners.actions(items),
         onError: (message) => { answer = message; },
@@ -262,7 +273,7 @@
     if (!on || mine !== turn) return;
     synth.cancel();                       // drop the holding phrase if it is still being said
     listeners.said(answer);
-    await speak(window.falconPlain ? window.falconPlain(answer) : answer);
+    await speak(plainSpeech(answer));
     if (on && mine === turn) listen();
   }
 
@@ -282,10 +293,11 @@
       if (event.error === 'no-speech' || event.error === 'aborted') return;
       on = false;
       listeners.state('off');
+      const words = { russian: lang === 'ru-RU', address: lang === 'ru-RU' ? addressRu() : address() };
       listeners.error({
-        'not-allowed': 'I cannot hear you: the microphone is not allowed. Allow it for Falcon and try again.',
+        'not-allowed': microphoneError({ name: 'NotAllowedError' }, words),
         'service-not-allowed': 'Speech recognition is switched off on this computer.',
-        'audio-capture': 'I cannot find a microphone on this computer.',
+        'audio-capture': microphoneError({ name: 'NotFoundError' }, words),
         network: 'I could not reach the speech service. Check the internet connection and try again.',
       }[event.error] || 'I could not hear you just now. Please try again.');
     };
@@ -293,14 +305,14 @@
     try { recognition.start(); } catch { /* already starting */ }
   }
 
-  window.falconSpeech = {
+  return {
     supported: () => Boolean(Recognition && synth),
     start() {
       if (on) return;
       if (!this.supported()) return listeners.error('This browser has no built-in speech. Open Falcon in Chrome or Edge, or add an OpenAI key for the live voice.');
       on = true;
       // Listen in Russian when the user last wrote in Russian; otherwise he could never start in it.
-      lang = window.falconLastRussian ? 'ru-RU' : 'en-GB';
+      lang = state.lastRussian ? 'ru-RU' : 'en-GB';
       synth.getVoices();                 // ask early; some browsers load the list lazily
       listen();
     },

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startServer } from '../src/app/server.js';
 import { createVoiceKeyStore } from '../src/app/voicekey.js';
+import { microphoneError, microphoneEnded } from '../ui/lib/mic.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-voice-'));
 const KEY = 'sk-proj-voicetestkey0123456789abcdefghij';
@@ -120,4 +121,20 @@ test('voice: no key means a clear refusal; with a key the offer is relayed with 
   assert.match(call.session.instructions, /Address the user as "boss"/);
   assert.doesNotMatch(call.session.instructions, /\{\{|openclaw/i);
   await server.close();
+});
+
+test('microphone problems are named plainly, in English and Russian, by the browser error name', () => {
+  const said = (name, options) => microphoneError({ name }, options);
+  assert.match(said('NotAllowedError'), /not allowed for Falcon.*Privacy and security, Microphone/);
+  assert.equal(said('SecurityError'), said('NotAllowedError'));
+  assert.match(said('NotFoundError'), /cannot find a microphone.*connect one/i);
+  assert.match(said('NotReadableError'), /Another app is using the microphone.*close that app/);
+  assert.match(microphoneError(new Error('odd')), /could not start/);
+  assert.match(microphoneError(null), /could not start/);
+  assert.match(said('NotAllowedError', { russian: true, address: 'босс' }), /^Я вас не слышу, босс: микрофон для Falcon запрещён/);
+  assert.match(said('NotFoundError', { russian: true }), /не нахожу микрофон, сэр/);
+  assert.match(said('NotReadableError', { russian: true }), /занят другой программой/);
+  assert.match(said('NotFoundError', { address: 'madam' }), /, madam\./);
+  assert.match(microphoneEnded(), /disconnected, sir, so I have stopped listening/);
+  assert.match(microphoneEnded({ russian: true }), /Микрофон отключился, сэр/);
 });

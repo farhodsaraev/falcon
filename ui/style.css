@@ -124,15 +124,21 @@ button.wide { width: 100%; margin-top: 6px; }
 
 /* ---- Microphone ---- */
 .mic {
-  flex: none; width: 44px; height: 44px; border-radius: 999px; padding: 0; cursor: pointer;
+  position: relative; z-index: 0; flex: none; width: 44px; height: 44px; border-radius: 999px; padding: 0; cursor: pointer;
   display: grid; place-items: center; background: transparent; color: var(--text); border: 1px solid var(--line);
 }
 .mic:hover { border-color: var(--glow); }
 .mic.needs-key { color: var(--muted); }
-.mic.on { background: var(--glow); border-color: var(--glow); color: #03121c; box-shadow: 0 0 0 0 rgba(79, 216, 255, 0.5); animation: mic-pulse 1.8s ease-out infinite; }
+.mic.on { background: var(--glow); border-color: var(--glow); color: #03121c; }
+/* The pulse while listening: a halo behind the button that grows 14 px past its edge and fades.
+   Only its scale and opacity change, so nothing is repainted. */
+.mic.on::after {
+  content: ""; position: absolute; inset: -1px; border-radius: 999px; z-index: -1; pointer-events: none;
+  background: rgba(79, 216, 255, 0.5); animation: mic-pulse 1.8s ease-out infinite;
+}
 .mic.busy svg { visibility: hidden; }
-@keyframes mic-pulse { to { box-shadow: 0 0 0 14px rgba(79, 216, 255, 0); } }
-@media (prefers-reduced-motion: reduce) { .mic.on { animation: none; } }
+@keyframes mic-pulse { from { transform: scale(1); opacity: 1; } to { transform: scale(1.64); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .mic.on::after { animation: none; opacity: 0; } }
 #voice-note { min-height: 16px; margin: 0; }
 #voice-note.bad { color: var(--warn); }
 
@@ -248,8 +254,13 @@ button.primary.busy::after { border-color: rgba(3, 18, 28, 0.3); border-top-colo
 .history:not(:empty) { padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
 .history .reply { font-size: 14px; margin-bottom: 8px; }
 
-.ask { display: flex; gap: 8px; width: 100%; flex: none; }
-.ask input { flex: 1; border-radius: 999px; padding: 11px 16px; }
+.ask { display: flex; align-items: flex-end; gap: 8px; width: 100%; flex: none; }
+/* One line to start, growing to about six as the owner types (Shift+Enter for a new line); then it scrolls. */
+.ask textarea {
+  position: relative; z-index: 1;   /* above the microphone's pulse, as before */
+  flex: 1; width: auto; min-width: 0; min-height: 44px; max-height: 150px; border-radius: 22px; padding: 11px 16px;
+  line-height: 1.45; resize: none; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+}
 .ask button { border-radius: 999px; width: 44px; height: 44px; padding: 0; flex: none; }
 
 .ask button.stop { background: transparent; color: var(--warn); border-color: var(--warn); font-size: 13px; }
@@ -348,8 +359,20 @@ kbd { font: 11px/1 Consolas, "Cascadia Mono", monospace; color: var(--text); bor
 #orb.live[data-state="speaking"] .core {
   animation: none;
   transform: scale(calc(0.96 + var(--level) * 0.26));
-  box-shadow: 0 0 calc(40px + var(--level) * 60px) calc(8px + var(--level) * 18px) rgba(79, 216, 255, calc(0.45 + var(--level) * 0.4)), 0 0 130px 34px rgba(20, 121, 201, 0.36);
-  transition: transform 0.08s linear, box-shadow 0.08s linear;
+  box-shadow: 0 0 40px 8px rgba(79, 216, 255, 0.45), 0 0 130px 34px rgba(20, 121, 201, 0.36);
+  transition: transform 0.08s linear;
+}
+/* The glow that swells with his voice: one layer behind the core, blurred once. Only its opacity and
+   scale follow the loudness (--level), so the orb is not repainted while he speaks. */
+#orb::before {
+  content: ""; position: absolute; inset: 22%; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(79, 216, 255, 0.75) 45%, rgba(79, 216, 255, 0.3) 70%, rgba(79, 216, 255, 0));
+  filter: blur(24px); opacity: 0; transform: scale(1); will-change: transform, opacity;
+}
+#orb.live[data-state="speaking"]::before {
+  opacity: var(--level);
+  transform: scale(calc(1.4 + var(--level) * 1));
+  transition: transform 0.08s linear, opacity 0.08s linear;
 }
 #orb.live[data-state="speaking"] .ring.r1 { border-color: rgba(79, 216, 255, calc(0.3 + var(--level) * 0.6)); border-top-color: transparent; border-bottom-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
@@ -423,12 +446,17 @@ button.small-btn { padding: 6px 12px; font-size: 12.5px; }
 .setup-steps li.failed { opacity: 1; color: var(--bad); }
 .setup-steps li.failed i { border-color: var(--bad); }
 .setup-bar { height: 4px; margin: 10px 0 0; border-radius: 4px; background: var(--line); overflow: hidden; }
-.setup-bar b { display: block; height: 100%; width: 2%; border-radius: 4px; background: linear-gradient(90deg, var(--glow-deep), var(--glow)); transition: width 1s linear;
-  background-size: 200% 100%; animation: bar-shine 2.2s linear infinite; }
-@keyframes bar-shine { from { background-position: 200% 0; } to { background-position: 0 0; } }
+.setup-bar b { position: relative; overflow: hidden; display: block; height: 100%; width: 2%; border-radius: 4px; background: linear-gradient(90deg, var(--glow-deep), var(--glow)); transition: width 1s linear; }
+/* The moving shine: two copies of the colour run side by side and slide right, by translateX only. */
+.setup-bar b::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 400%; pointer-events: none;
+  background: linear-gradient(90deg, var(--glow-deep) 0%, var(--glow) 50%, var(--glow-deep) 50%, var(--glow) 100%);
+  animation: bar-shine 2.2s linear infinite;
+}
+@keyframes bar-shine { from { transform: translateX(-50%); } to { transform: translateX(0); } }
 .setup-time { margin: 8px 0 0; font-size: 11.5px; color: var(--muted); }
 .setup-progress .link { margin-top: 4px; font-size: 11.5px; }
-@media (prefers-reduced-motion: reduce) { .setup-steps li.now i, .setup-bar b, .setup-steps li.done { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .setup-steps li.now i, .setup-steps li.done { animation: none; } .setup-bar b::after { animation: none; display: none; } }
 
 /* ---- Scout: the scan shown while Falcon researches a person or company ---- */
 .scout { display: flex; gap: 22px; align-items: center; width: min(640px, 100%); margin: 14px auto 6px; padding: 16px 18px; border: 1px solid rgba(84,194,228,.25); border-radius: 18px; background: rgba(12,26,38,.55); text-align: left; }
@@ -493,14 +521,20 @@ button.danger-btn:hover { background: rgba(255, 122, 122, 0.1); }
 .shot figcaption { font-size: 12.5px; color: var(--muted); text-align: center; }
 .shot-buttons { display: flex; gap: 8px; }
 .shot.waiting .shot-frame {
+  position: relative; overflow: hidden;
   width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; border: 1px solid rgba(79, 216, 255, 0.35);
-  background: linear-gradient(110deg, rgba(12, 19, 32, 0.9) 30%, rgba(79, 216, 255, 0.14) 50%, rgba(12, 19, 32, 0.9) 70%) 0 0 / 300% 100%;
+  background: rgba(12, 19, 32, 0.9);
+}
+/* The light band that sweeps across while it is made: it moves by translateX only, so nothing is repainted. */
+.shot.waiting .shot-frame::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 300%; pointer-events: none;
+  background: linear-gradient(110deg, rgba(79, 216, 255, 0) 30%, rgba(79, 216, 255, 0.14) 50%, rgba(79, 216, 255, 0) 70%);
   animation: shimmer 2.2s linear infinite;
 }
 .shot.waiting.audio .shot-frame { aspect-ratio: 6 / 1; }
-@keyframes shimmer { to { background-position: -300% 0; } }
+@keyframes shimmer { from { transform: translateX(0); } to { transform: translateX(-100%); } }
 .history .media { opacity: 0.9; }
-@media (prefers-reduced-motion: reduce) { .shot, .shot.waiting .shot-frame { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .shot, .shot.waiting .shot-frame::after { animation: none; } }
 
 /* ---- The AI Falcon is thinking with, in the title bar ---- */
 .mind {
@@ -629,3 +663,26 @@ body.preview { box-shadow: inset 0 0 0 2px var(--warn); }
 
 /* The AI service's own words under a failure, small and quiet. */
 .fail-details { margin-top: 6px; font-size: 12px; color: var(--muted); word-break: break-word; }
+
+/* An answer cut off or failed part-way: what had arrived stays, the failure is said under it. */
+.fail-line { margin-top: 8px; font-size: 14px; color: var(--warn); }
+
+/* Back to the newest answer, when the owner has scrolled up to read. */
+.latest {
+  flex: none; align-self: center; margin: 0 0 8px; padding: 5px 14px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-size: 12.5px; color: var(--glow); background: var(--panel); border: 1px solid rgba(79, 216, 255, 0.45);
+}
+.latest:hover { border-color: var(--glow); }
+
+/* The approval prompt: an answer that did not reach Falcon, and an add-on's own description. */
+.card-message { margin: 8px 0 0; font-size: 13px; color: var(--bad); }
+.card-message:empty { display: none; }
+.card .card-note { font-size: 13px; color: var(--text); line-height: 1.45; }
+
+/* Settings > Connections: understanding voice notes on Telegram. */
+.voicenotes { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.voicenotes .check { margin-top: 0; color: var(--text); }
+.voicenotes .panel-text { margin: 4px 0 0 26px; }
+
+/* Read by screen readers, not shown. */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

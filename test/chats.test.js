@@ -3,11 +3,36 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { startServer } from '../src/app/server.js';
+import { createChats } from '../ui/chats.js';
 
-const source = fs.readFileSync(new URL('../ui/chats.js', import.meta.url), 'utf8');
-const createChats = vm.runInNewContext(`${source}\ncreateChats`);
+test('chats: one save in flight, one trailing snapshot taken when it ends, and flush waits for the last write', async () => {
+  const writes = [];
+  let release = [];
+  const storage = { load: async () => [], save: (value) => new Promise((resolve) => { writes.push(value); release.push(resolve); }) };
+  let next = 0;
+  let warning = 'unset';
+  const chats = createChats(storage, () => `chat-${++next}`, (message) => { warning = message; });
+  await chats.load();
+  chats.question('One');
+  for (let i = 0; i < 20; i++) chats.answer(`Growing answer ${i}`);   // a streaming answer saves often
+  assert.equal(writes.length, 1, 'only one save is in flight');
+  let flushed = false;
+  const done = chats.flush().then(() => { flushed = true; });
+  release.shift()();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(writes.length, 2, 'one trailing snapshot for all the changes made meanwhile');
+  assert.equal(writes[1][0].exchanges[0].answer, 'Growing answer 19', 'the trailing snapshot is taken when the first save ends');
+  assert.equal(flushed, false, 'flush waits for the last write');
+  release.shift()();
+  await done;
+  assert.equal(flushed, true);
+  assert.equal(warning, '');
+  chats.answer('After');
+  assert.equal(writes.length, 3, 'a later change starts a new save at once');
+  release.shift()();
+  await chats.flush();
+});
 
 test('chats keep exchanges and attachments, and report storage failure', async () => {
   let data = []; let fail = false; let warning = '';

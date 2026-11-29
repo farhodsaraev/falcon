@@ -129,8 +129,8 @@ Get-ChildItem (Join-Path $env:USERPROFILE ".falcon\workshops") -Directory -Force
   if (Test-Path $libs) { cmd /c rmdir "$libs" *> $null }
 }
 # The coding tool (Codex), the private engine settings Falcon's repairs used, and his checks of add-ons and
-# engine patches: always his own.
-foreach ($own in "tools", "codex-home", "repair-engine", "addon-check", "engine-copy-check") { Remove-Item (Join-Path $env:USERPROFILE ".falcon\$own") -Recurse -Force -ErrorAction SilentlyContinue }
+# engine patches, and his short-lived files such as pictures of the screen (tmp): always his own.
+foreach ($own in "tools", "codex-home", "repair-engine", "addon-check", "engine-copy-check", "tmp") { Remove-Item (Join-Path $env:USERPROFILE ".falcon\$own") -Recurse -Force -ErrorAction SilentlyContinue }
 
 # ---- 4. Falcon's icons, his entry in Settings > Apps, and his files ----
 foreach ($link in @(

@@ -1,6 +1,6 @@
 ---
 name: files
-description: Find a file on this Windows PC by words in its name, instantly, using the Windows search index. Use this first for any "find", "open" or "where is" request about a document, invoice, spreadsheet, picture or other file, instead of listing folders. Also use it to read what is written inside a PDF, Word or text file.
+description: Find a file on this Windows PC by words in its name, instantly, using the Windows search index. Use this first for any "find", "open" or "where is" request about a document, invoice, spreadsheet, picture or other file, instead of listing folders. Also use it to read what is written inside a PDF, Word or text file, and to delete a file (to the Recycle Bin).
 ---
 
 # Files (Windows)
@@ -36,3 +36,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<folder of this SKILL.md>\r
 - Prints JSON: `{"ok":true,"kind":"pdf","pages":2,"text":"...","truncated":false}`
 - `"truncated":true`: only the beginning was read. Add `-Pages 60` or `-Max 60000` if the user needs the rest.
 - A `note` saying the PDF has no text means it is a scan: say so, and offer to look at it on screen instead.
+
+## Deleting a file or folder
+
+Delete only with this command, never with `Remove-Item`, `del`, `rm`, `rmdir` or any other way. It moves the file to the Recycle Bin, so the owner can bring it back:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "<folder of this SKILL.md>\trash.ps1" -Path "<full path>"
+```
+
+- Delete only what the owner asked you to delete, by its full path. One file or folder per command.
+- Prints JSON: `{"ok":true,"path":"...","kind":"file","deleted":true,"recycleBin":true}`. Tell him it is in the Recycle Bin.
+- It refuses programs and their parts (`.exe`, `.dll`, `.ps1`, `.lnk` and similar), anything in Windows, Program Files or Falcon's own folders, whole drives and his main folders. Relay the `error` in plain words; never try another way.
+- `"needsConfirmation":true`: the file is on a network or removable drive, which has no Recycle Bin, so it would be gone for good. Ask him in one sentence whether to delete it anyway; only after a clear yes, run the same command again with `-Confirmed` added.

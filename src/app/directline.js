@@ -25,12 +25,37 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
   const runs = new Map();    // run id -> (event, payload) => void
   const watchers = new Map(); // conversation key -> { onStep, seen }
   const followers = new Set(); // { sessionKey, onEnd }: told when a run in that conversation has finished
+  // Approvals pushed by the engine the moment they are asked (Nod plan 2.1). Names checked against the
+  // engine's protocol docs (2026.11.5): scope operator.approvals; exec.approval.list and plugin.approval.list;
+  // events exec.approval.requested/resolved, plugin.approval.requested/resolved (and plugin.approval.removed
+  // on a timeout); answered with approval.resolve { id, kind, decision }.
+  let approvalHandlers = null; // { requested(item, kind), resolved(id), synced(ids) }
+  let approvalsListed = false; // the waiting approvals were loaded on this connection: pushes can be trusted
+  let withoutApprovals = false; // the engine refused the approvals scope once: connect without it from then on
+
+  async function loadApprovals() {
+    if (!approvalHandlers) return;
+    try {
+      const [exec, plugin] = await Promise.all([send('exec.approval.list', {}), send('plugin.approval.list', {})]);
+      const ids = new Set();
+      for (const [kind, list] of [['exec', exec], ['plugin', plugin]]) {
+        for (const item of (Array.isArray(list) ? list : list?.approvals || [])) {
+          if (!item?.id) continue;
+          ids.add(String(item.id));
+          try { approvalHandlers.requested(item, kind); } catch { /* display only */ }
+        }
+      }
+      try { approvalHandlers.synced?.(ids); } catch { /* display only */ }
+      approvalsListed = true;
+    } catch { approvalsListed = false; /* the window keeps asking the engine's command line instead */ }
+  }
 
   function drop(reason) {
     const error = new DirectLineUnavailable(reason);
     for (const { reject, timer } of pending.values()) { clearTimeout(timer); reject(error); }
     pending.clear();
     for (const handler of [...runs.values()]) handler('closed', {});
+    approvalsListed = false;
     ready = null;
     try { ws?.close(); } catch { /* already closed */ }
     ws = null;
@@ -62,13 +87,31 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
         try { frame = JSON.parse(message.data); } catch { return; }
         if (frame.type === 'event' && frame.event === 'connect.challenge') {
           // A local helper program that holds the engine's own token: the engine's documented way for
-          // software on the same computer. It asks only for what a conversation needs.
+          // software on the same computer. It asks for what a conversation needs, and to see and answer
+          // approvals (never admin rights).
+          const askedApprovals = !withoutApprovals;
           send('connect', {
             minProtocol: 4, maxProtocol: 4,
             client: { id: 'gateway-client', version: '0.2.0', platform: process.platform, mode: 'backend' },
-            role: 'operator', scopes: ['operator.read', 'operator.write'], caps: ['tool-events'], commands: [], permissions: {},
+            role: 'operator', scopes: ['operator.read', 'operator.write', ...(askedApprovals ? ['operator.approvals'] : [])], caps: ['tool-events'], commands: [], permissions: {},
             auth: { token: gateway.token }, locale: 'en-US', userAgent: 'falcon-window',
-          }, connectTimeoutMs).then(() => { clearTimeout(timer); resolve(); }, (err) => { clearTimeout(timer); if (ws === socket) drop('refused'); reject(err); });
+          }, connectTimeoutMs).then(() => { clearTimeout(timer); resolve(); if (askedApprovals) loadApprovals(); }, (err) => {
+            clearTimeout(timer);
+            // Refused perhaps for the approvals scope: the next attempt asks only for what a conversation needs.
+            if (askedApprovals) withoutApprovals = true;
+            if (ws === socket) drop('refused');
+            reject(err);
+          });
+          return;
+        }
+        // Approvals asked anywhere (the window, Telegram, a scheduled job), and answered or expired anywhere.
+        if (frame.type === 'event' && approvalHandlers && /^(exec|plugin)\.approval\.(requested|resolved|removed)$/.test(frame.event || '')) {
+          const [kind, , what] = frame.event.split('.');
+          const p = frame.payload || {};
+          try {
+            if (what === 'requested') { if (p.id) approvalHandlers.requested(p, kind); }
+            else if (p.id) approvalHandlers.resolved(String(p.id));
+          } catch { /* display only */ }
           return;
         }
         if (frame.type === 'res') {
@@ -207,7 +250,33 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
     return connect().then(() => send('chat.abort', { sessionKey }, 10000)).then(() => true, () => false);
   }
 
-  return { chat, watch, follow, stop, connect, close: () => drop('closed'), connected: () => Boolean(ready && ws) };
+  /** Where pushed approvals go: { requested(item, kind), resolved(id), synced(ids) }. */
+  function onApprovals(handlers) {
+    approvalHandlers = handlers;
+    if (ready && ws) ready.then(() => { if (!approvalsListed) loadApprovals(); }, () => {});
+  }
+
+  /**
+   * Answers one approval with the engine's kind-agnostic method; an engine without it gets the older
+   * per-kind one. Resolves with the engine's answer; throws when neither reached it (the caller then uses
+   * the engine's command line).
+   */
+  async function resolveApproval({ id, kind, decision }) {
+    await connect();
+    try { return await send('approval.resolve', { id, kind, decision }); }
+    catch (err) {
+      if (!/unknown method|not found|unsupported/i.test(String(err?.message || ''))) throw err;
+      return send(`${kind === 'plugin' ? 'plugin' : 'exec'}.approval.resolve`, { id, decision });
+    }
+  }
+
+  return {
+    chat, watch, follow, stop, connect, onApprovals, resolveApproval,
+    close: () => drop('closed'),
+    connected: () => Boolean(ready && ws),
+    // True while the line is open and has loaded the waiting approvals: the window then needs no polling.
+    approvalsLive: () => Boolean(ready && ws && approvalsListed),
+  };
 }
 
 /**

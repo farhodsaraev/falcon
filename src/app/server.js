@@ -28,17 +28,25 @@ import { admitMedia, keepCopy, keepFolder, mediaType, newestSince, splitMedia } 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const UI_DIR = path.join(root, 'ui');
 const PACK_DIR = path.join(root, 'falcon-agent');
-const UI_FILES = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/style.css': ['style.css', 'text/css; charset=utf-8'],
-  '/renderer.js': ['renderer.js', 'text/javascript; charset=utf-8'],
-  '/chats.js': ['chats.js', 'text/javascript; charset=utf-8'],
-  '/bridge.js': ['bridge.js', 'text/javascript; charset=utf-8'],
-  '/voice.js': ['voice.js', 'text/javascript; charset=utf-8'],
-  '/workshop': ['workshop.html', 'text/html; charset=utf-8'],
-  '/workshop.js': ['workshop.js', 'text/javascript; charset=utf-8'],
-  '/falcon.png': ['falcon.png', 'image/png'],
-};
+// Which window files are served (Nod plan 2.7): a checked rule instead of a fixed list, so ui/lib/ modules
+// need no change here. Only files inside ui/, of these kinds, with no hidden part and no way out of ui/.
+const UI_TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' };
+const UI_PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$/;
+/** The file under `dir` that a window address names, with its type, or null when it may not be served. */
+export function uiFile(pathname, dir = UI_DIR) {
+  const named = pathname === '/' ? 'index.html' : pathname === '/workshop' ? 'workshop.html' : String(pathname || '').slice(1);
+  let decoded;
+  try { decoded = decodeURIComponent(named); } catch { return null; }
+  const parts = decoded.split('/');
+  if (!parts.length || parts.some((part) => !UI_PART.test(part) || part.includes('..') || part.endsWith('.'))) return null;
+  const type = UI_TYPES[path.extname(decoded)];
+  if (!type) return null;
+  const base = path.resolve(dir);
+  const file = path.resolve(base, ...parts);
+  if (!file.startsWith(base + path.sep)) return null;
+  try { if (!fs.statSync(file).isFile()) return null; } catch { return null; }
+  return { file, type };
+}
 const PROFILE_FILE = path.join(os.homedir(), '.falcon', 'profile.json');
 const KEY_SHAPE = /^[A-Za-z0-9_\-]{20,300}$/;
 // The engine's rule for a learned skill's name: 1-63 lowercase letters, digits or hyphens.
@@ -256,6 +264,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   // How long one request may take before the window gives up on it.
   const CHAT_LIMIT_MS = engine.chatLimitMs ?? 10 * 60000;
   const APPROVAL_POLL_MS = engine.approvalPollMs ?? 8000;
+  const APPROVAL_SAFETY_MS = engine.approvalSafetyMs ?? 60000;   // the slow check while the direct line delivers
   const UPDATE_WAKE_MS = engine.updateWakeMs ?? 2000;
   const SETUP_WAKE_MS = engine.setupWakeMs ?? 2000;
   // `engine` lets tests replace the real engine with stand-ins.
@@ -264,7 +273,18 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   const enginePaths = () => ({ workspace: path.join(engineHome(), 'workspace'), envFile: path.join(engineHome(), '.env'), configFile: path.join(engineHome(), 'openclaw.json') });
   const installFalcon = async (options) => {
     const pack = await import(pathToFileURL(path.join(PACK_DIR, 'install-falcon.mjs')).href);
-    return pack.installFalcon({ ...enginePaths(), ...options });
+    // An OpenAI key kept for the live voice: the engine then hears Telegram voice notes by itself.
+    const openai = Boolean(await api.voiceKey.get().catch(() => null));
+    return pack.installFalcon({ ...enginePaths(), openai, ...options });
+  };
+  const setupVoiceNotes = async (options) => {
+    const pack = await import(pathToFileURL(path.join(PACK_DIR, 'install-falcon.mjs')).href);
+    const envFile = api.envFile();
+    return pack.setupVoiceNotes({ envFile, configFile: path.join(path.dirname(envFile), 'openclaw.json'), profileFile: api.profileFile(), ...options });
+  };
+  const writeUserFile = async (options) => {
+    const pack = await import(pathToFileURL(path.join(PACK_DIR, 'install-falcon.mjs')).href);
+    return pack.writeUserFile(options);
   };
   const workspaceDir = () => path.join(engineHome(), 'workspace');
   const setupSearch = async (options) => {
@@ -284,7 +304,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     child.unref();
   };
   const envFile = () => path.join(engineHome(), '.env');
-  const api = { fastLane, packStamp, engineReady, findEngine, installEngine, installFalcon, setupSearch, readGateway, runEngine, runEngineInWindow, fetch, workspaceDir, envFile, scoutProgressFile, scoutFolder, openPath, profileFile: () => PROFILE_FILE, voiceKey: createVoiceKeyStore(), ...engine };
+  const api = { fastLane, packStamp, engineReady, findEngine, installEngine, installFalcon, setupSearch, setupVoiceNotes, writeUserFile, readGateway, runEngine, runEngineInWindow, fetch, workspaceDir, envFile, scoutProgressFile, scoutFolder, openPath, profileFile: () => PROFILE_FILE, voiceKey: createVoiceKeyStore(), ...engine };
   // What an update needs to know and do; stand-ins replace these in checks.
   if (!api.appInfo) {
     api.appInfo = () => { try { return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')); } catch { return {}; } };
@@ -360,8 +380,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     try { const gateway = api.readGateway(); if (gateway?.token) found.push(String(gateway.token)); } catch { /* engine not set up */ }
     return found;
   }
-  const shownApprovals = new Set();
   let chatsInFlight = 0;
+  let lastLearned = null;          // how many methods he had learned after the last answer
   let pollerRunning = false;
   let setupRunning = false;
   // Falcon stops when his window is gone: once it has connected, if no window is connected for
@@ -516,7 +536,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       refreshLine = '';
       const result = await api.installFalcon({ runEngine: api.runEngine, log: (line) => { const text = progressLine(line); if (text) refreshLine = text.replace(/^ok\s+/i, '').slice(0, 120); } });
       await dropDearBackup().catch(() => {});
-      await upgradeBriefing().catch(() => {});
+      if (await upgradeBriefing().catch(() => false)) uncache('briefing');
       if (result?.ok !== false) {
         refreshLine = 'Restarting my engine to apply my new settings';
         const restarted = await restartEngineAfterSettings();
@@ -564,6 +584,51 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     for (const res of clients) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
+  // ---- Panel state kept for a minute (Nod plan 2.2) ----
+  // The main screen and Settings ask for Telegram, add-ons, the briefing and what he learned on every visit;
+  // each answer costs a slow engine command. `cached` shares a request already on its way, keeps the answer
+  // for `ttlMs`, and after that answers at once with the last value while it asks again in the background;
+  // when the new answer differs, every open window gets it as a `cache` event. A route that changes one of
+  // these clears its entry. `view` turns what was kept into the answer (computed again on every call).
+  // Nothing holding one of the keys or tokens Falcon knows is ever kept.
+  const CACHE_MS = engine.cacheMs ?? 60000;
+  const cacheStore = new Map();   // key -> { gen, has, value, at, inflight, view, shown }
+  const holdsSecret = (value) => { try { const t = JSON.stringify(value); return knownSecrets.some((s) => s && String(s).length >= 8 && t.includes(s)); } catch { return true; } };
+  function cached(key, ttlMs, fn, view = (v) => v) {
+    if (!cacheStore.has(key)) cacheStore.set(key, { gen: 0, has: false, value: undefined, at: 0, inflight: null, view, shown: undefined });
+    const e = cacheStore.get(key);
+    e.view = view;
+    const load = () => {
+      if (e.inflight) return e.inflight;
+      const gen = e.gen;
+      const p = (async () => fn())().then((value) => {
+        if (gen !== e.gen) return value;           // cleared meanwhile: this answer may be old
+        const shown = view(value);
+        if (holdsSecret(shown)) return value;
+        const text = JSON.stringify(shown);
+        if (e.shown !== undefined && e.shown !== text) broadcast('cache', { key, value: shown });
+        Object.assign(e, { value, has: true, at: Date.now(), shown: text });
+        return value;
+      });
+      e.inflight = p;
+      p.finally(() => { if (e.inflight === p) e.inflight = null; }).catch(() => {});
+      return p;
+    };
+    if (e.has) {
+      if (Date.now() - e.at >= ttlMs) load().catch(() => {});
+      return Promise.resolve(view(e.value));
+    }
+    return load().then(view);
+  }
+  function uncache(...keys) {
+    for (const key of keys) {
+      const e = cacheStore.get(key);
+      if (e) Object.assign(e, { gen: e.gen + 1, has: false, inflight: null });
+    }
+  }
+  // What a window that (re)connects is sent at once: every kept panel value.
+  const cachedValues = () => [...cacheStore.entries()].filter(([, e]) => e.has).map(([key, e]) => ({ key, value: e.view(e.value) }));
+
   // Changes to the engine's add-ons and local-chat setting are persisted while it is running, but some
   // Windows installations do not apply them to that running process. First-time setup crosses this
   // boundary deliberately: restart once, then wait for the newly-started engine to answer.
@@ -596,7 +661,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   // window holds a place for it meanwhile, and is sent the picture on its events channel.
   if (!api.mediaRoot) api.mediaRoot = () => path.join(engineHome(), 'media');
   // Where his screen skill puts the picture it takes (see falcon-agent/skills-*/screen).
-  if (!api.screenDir) api.screenDir = () => path.join(api.workspaceDir(), 'skills', 'screen');
+  // Pictures of the screen live in the engine's own media folder (the only place it sends files from).
+  if (!api.screenDir) api.screenDir = () => path.join(engineHome(), 'media', 'screen');
   if (!api.keepFolder) api.keepFolder = (kind) => keepFolder(kind);
   const shownMedia = new Map();    // what the window may load: id -> { file, type }
   const keptCopies = new Map();    // the engine's file -> what was offered for it, so one picture is copied once
@@ -683,25 +749,91 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     followed.set(sessionKey, api.directLine.follow(sessionKey, runEnded));
   }
 
-  // ---- Approvals: while Falcon is working, ask the engine what is waiting for a yes ----
+  // ---- Approvals: what waits for the owner's yes (Nod plan 2.1) ----
+  // One map of every waiting approval, filled by the direct line (pushed the moment the engine asks, from
+  // the window, Telegram or a scheduled job) or, while that line is down, by asking the engine's command
+  // line. The window gets each one as an `approval` event, all of them again when it (re)connects, and an
+  // `approval-done` event when one is answered, expires or is answered elsewhere.
+  const pendingApprovals = new Map();   // id -> { view, timer }
+  const FALCON_DECISIONS = ['allow-once', 'deny'];
+  // Keys and passwords hidden; paths, addresses and names kept, so the owner sees what he is allowing.
+  const shortText = (value, max) => { const t = hideSecrets(ownWords(String(value ?? '').trim())); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+  function approvalView(item, kind) {
+    const request = item.request && typeof item.request === 'object' ? item.request : {};
+    const id = String(item.id);
+    const sort = ['exec', 'plugin'].includes(kind) ? kind : ['exec', 'plugin'].includes(item.approvalKind || item.kind) ? (item.approvalKind || item.kind) : id.startsWith('plugin:') ? 'plugin' : 'exec';
+    const offered = Array.isArray(request.allowedDecisions) && request.allowedDecisions.length ? request.allowedDecisions
+      : ['allow-once', 'allow-always', 'deny'].filter((d) => !(Array.isArray(request.unavailableDecisions) && request.unavailableDecisions.includes(d)));
+    const command = item.summary || request.commandPreview || request.command || request.systemRunPlan?.commandText || '';
+    return {
+      id,
+      kind: sort,
+      summary: shortText(sort === 'exec' ? command || 'Run a command' : item.summary || request.title || '', 500),
+      title: shortText(request.title || '', 200),
+      description: shortText(request.description || (sort === 'exec' ? request.warningText || '' : ''), 2000),
+      severity: ['info', 'warning', 'critical'].includes(request.severity) ? request.severity : '',
+      sessionKey: String(request.sessionKey || item.sessionKey || '').slice(0, 300),
+      allowedDecisions: FALCON_DECISIONS.filter((d) => offered.includes(d)),
+    };
+  }
+  function addApproval(item, kind) {
+    const id = String(item?.id || '');
+    if (!id || pendingApprovals.has(id)) return;
+    const entry = { view: approvalView(item, kind), timer: null };
+    const left = Number(item.expiresAtMs) - Date.now();
+    if (Number.isFinite(left)) {
+      if (left <= 0) return;
+      // Gone by itself once its time is up, even if the news of that never arrives.
+      entry.timer = setTimeout(() => dropApproval(id), Math.min(left + 1000, 2 ** 31 - 1));
+      entry.timer.unref?.();
+    }
+    pendingApprovals.set(id, entry);
+    broadcast('approval', entry.view);
+  }
+  function dropApproval(id) {
+    const entry = pendingApprovals.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    pendingApprovals.delete(id);
+    broadcast('approval-done', { id });
+  }
+  // The line tells Falcon which approvals still wait whenever it (re)opens: the rest were settled meanwhile.
+  const keepOnlyApprovals = (ids) => { for (const id of [...pendingApprovals.keys()]) if (!ids.has(id)) dropApproval(id); };
+  api.directLine?.onApprovals?.({ requested: addApproval, resolved: dropApproval, synced: keepOnlyApprovals });
+  const approvalsPushed = () => Boolean(api.directLine?.approvalsLive?.());
+  // While a window is open the line stays open, so approvals from Telegram and scheduled jobs reach it too.
+  let approvalLine = null;
+  function keepApprovalLine() {
+    if (!api.directLine?.connect || approvalLine) return;
+    const open = () => { if (!clients.size) { clearInterval(approvalLine); approvalLine = null; return; } if (!api.directLine.connected?.()) Promise.resolve(api.directLine.connect()).catch(() => {}); };
+    approvalLine = setInterval(open, engine.approvalLineMs ?? 15000);
+    approvalLine.unref?.();
+    open();
+  }
+
+  // While Falcon is working and the direct line cannot push approvals, ask the engine what waits for a yes.
   async function pollApprovals() {
     if (pollerRunning) return;
     pollerRunning = true;
     try {
+      // While the direct line delivers approvals, a slow safety-net check still runs: the engine may hide an
+      // approval from a connection that did not ask for it, and a missed approval makes the job wait and fail.
+      // That check only adds approvals; the line stays in charge of removing them.
       while (chatsInFlight > 0) {
+        const pushed = approvalsPushed();
+        if (pushed) await new Promise((resolve) => setTimeout(resolve, APPROVAL_SAFETY_MS));
+        if (chatsInFlight <= 0) break;
         const { code, out } = await api.runEngine(['approvals', 'pending', '--json'], { timeoutMs: 30000 });
         if (code === 0) {
           try {
             const start = out.indexOf('{');
-            for (const item of JSON.parse(out.slice(start)).approvals || []) {
-              if (shownApprovals.has(item.id)) continue;
-              shownApprovals.add(item.id);
-              broadcast('approval', { id: item.id, summary: item.summary || 'Run a command', kind: item.kind || 'exec' });
-            }
+            const listed = (JSON.parse(out.slice(start)).approvals || []).filter((item) => item?.id);
+            for (const item of listed) addApproval(item, item.kind);
+            if (!approvalsPushed()) keepOnlyApprovals(new Set(listed.map((item) => String(item.id))));
           } catch { /* unreadable answer: try again next round */ }
         }
         // Each check starts a heavy program (6 to 9 seconds on a real PC), so leave room between them.
-        await new Promise((resolve) => setTimeout(resolve, APPROVAL_POLL_MS));
+        if (!pushed) await new Promise((resolve) => setTimeout(resolve, APPROVAL_POLL_MS));
       }
     } finally {
       pollerRunning = false;
@@ -1144,7 +1276,11 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       send('done', {});
       // A new program in something he just learned waits for the user's yes: the window points to it.
       try { await recheckPrograms(); } catch { /* checked again when Settings is opened */ }
-      broadcast('learned', { count: learnedNames().length, waiting: waitingPrograms().length });
+      const learnedNow = { count: learnedNames().length, waiting: waitingPrograms().length };
+      // He learned or dropped something in this answer: Settings > Learned asks the engine afresh.
+      if (!lastLearned || (lastLearned.count !== learnedNow.count || lastLearned.waiting !== learnedNow.waiting)) uncache('learned');
+      lastLearned = learnedNow;
+      broadcast('learned', learnedNow);
     } catch (problem) {
       send('error', { text: problem?.say || (tooLong ? `That took too long, ${callMeNow()}, so I stopped. Please ask again, perhaps in smaller steps.`
         : failedBecause(problem) || `I have lost my connection, ${callMeNow()}. Please try again in a moment.`), details: problem?.failure ? failureDetails(problem.failure, (t) => redactor.text(t)) : '' });
@@ -1178,6 +1314,15 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     try { if (await api.voiceKey.get()) keys.push('openai'); } catch { /* none */ }
     if (readEnvKey(api.envFile(), 'OPENROUTER_API_KEY')) keys.push('openrouter');
     return keys;
+  }
+  // Telegram voice notes: available with an OpenRouter key and no OpenAI key; on by the owner's own choice.
+  async function voiceNotesState() {
+    const openrouter = Boolean(readEnvKey(api.envFile(), 'OPENROUTER_API_KEY'));
+    let openai = Boolean(readEnvKey(api.envFile(), 'OPENAI_API_KEY') || readEnvKey(api.envFile(), 'GROQ_API_KEY')) || chatgptOn();
+    if (!openai) { try { openai = Boolean(await api.voiceKey.get()); } catch { /* none */ } }
+    let enabled = false;
+    try { enabled = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')).voiceNotes === true; } catch { /* not chosen */ }
+    return { available: openrouter && !openai, enabled };
   }
   // A preview of a finished repair runs on its own (preview.mjs); it ends when its window closes, or here,
   // when the owner decides or asks for a new one.
@@ -1343,8 +1488,70 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     }
     if (changed) writeApproved(approved);
   }
+  // Settings > Learned. The engine's list is the slow part and is kept for a minute; which programs are
+  // allowed is read again on every call, so a changed program never shows as allowed.
+  const LEARNED_UNREADABLE = { ok: false, error: 'I could not read what I have learned just now.' };
+  async function learnedDoc() {
+    const { code, out } = await api.runEngine(['skills', 'workshop', 'list', '--json'], { timeoutMs: 120000 });
+    if (code !== 0) throw new Error('unreadable');
+    const doc = JSON.parse(out.slice(out.indexOf('{')));
+    if (!doc || typeof doc !== 'object') throw new Error('unreadable');
+    return doc;
+  }
+  function learnedView(doc) {
+    const approved = readApproved();
+    const when = (item) => Number(item?.updatedAtMs || item?.archivedAtMs || item?.createdAtMs || 0) || null;
+    const learned = (Array.isArray(doc.skills) ? doc.skills : []).filter((s) => typeof s?.name === 'string' && LEARNED_NAME.test(s.name))
+      .map((s) => ({
+        name: s.name, about: ownWords(String(s.description || '')).slice(0, 300), when: when(s), files: Array.isArray(s.files) ? s.files.length : 0,
+        // Its programs, each with its text, so the user sees what he is allowing.
+        programs: learnedPrograms(s.name).map((file) => ({ file: path.basename(file), allowed: Boolean(approved[file]) && approved[file] === fileHash(file), text: readStart(file, 4000) })),
+      }));
+    const live = new Set(learned.map((s) => s.name));
+    // An archived skill may have several saved versions: show it once, and not at all if it is live again.
+    const removed = [...new Map((Array.isArray(doc.archived) ? doc.archived : []).filter((a) => typeof a?.name === 'string' && !live.has(a.name))
+      .map((a) => [a.name, { name: a.name, when: when(a) }])).values()];
+    return { ok: true, learned, removed };
+  }
+  async function learnedList() {
+    try {
+      await recheckPrograms();
+      return await cached('learned', CACHE_MS, learnedDoc, learnedView);
+    } catch { return LEARNED_UNREADABLE; }
+  }
 
   const chatsFile = () => api.chatsFile ? api.chatsFile() : path.join(path.dirname(api.profileFile()), 'chats.json');
+  // Saving the history (Nod plan 2.5): written without blocking the server, one write at a time. A save
+  // that arrives meanwhile waits as the one next write; a newer one replaces it there, and every caller
+  // waiting on that write is answered when it lands (or fails).
+  let chatsWriting = null;
+  let chatsNext = null;            // { text, waiters: [{ resolve, reject }] }
+  async function writeChatsFile(text) {
+    const file = chatsFile();
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    const temp = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    try {
+      await fs.promises.writeFile(temp, text, { mode: 0o600 });
+      await fs.promises.rename(temp, file);
+    } finally {
+      await fs.promises.rm(temp, { force: true }).catch(() => {});
+    }
+  }
+  function saveChats(text) {
+    if (chatsWriting) {
+      chatsNext ??= { text, waiters: [] };
+      chatsNext.text = text;
+      return new Promise((resolve, reject) => chatsNext.waiters.push({ resolve, reject }));
+    }
+    const writing = writeChatsFile(text).finally(() => {
+      chatsWriting = null;
+      const next = chatsNext;
+      chatsNext = null;
+      if (next) saveChats(next.text).then(() => { for (const w of next.waiters) w.resolve(); }, (err) => { for (const w of next.waiters) w.reject(err); });
+    });
+    chatsWriting = writing;
+    return writing;
+  }
   const restoreChatFiles = (chats) => {
     for (const chat of chats) for (const exchange of chat.exchanges || []) {
       if (exchange.file?.path) offeredFiles.add(exchange.file.path);
@@ -1392,11 +1599,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
           if (typeof exchange[field] === 'string') exchange[field] = hideSecrets(exchange[field]);
         }
       }
-      const file = chatsFile();
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const temp = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-      try { fs.writeFileSync(temp, JSON.stringify(chats), { mode: 0o600 }); fs.renameSync(temp, file); }
-      finally { try { fs.unlinkSync(temp); } catch {} }
+      await saveChats(JSON.stringify(chats));
       return { ok: true };
     },
     // A deleted chat: the engine's own record of that conversation goes too (agent:<agent>:falcon-window-<code>-<id>).
@@ -1526,8 +1729,9 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       try { return await setup(body); } finally { setupRunning = false; }
     },
     // ---- Who Falcon serves: a short profile he reads at the start of every conversation ----
+    // Done once he has introduced himself or skipped it (a profile holding only a voice-notes choice is not).
     'GET /api/profile': async () => {
-      try { return { done: true, ...JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')) }; } catch { return { done: false }; }
+      try { const doc = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')); return { ...doc, done: Boolean(doc.callMe || doc.skipped) }; } catch { return { done: false }; }
     },
     'POST /api/profile': async (body) => {
       const clean = (value, max) => String(value || '').replace(/[\r\n]+/g, ' ').replace(/<!--|-->|[<>`]|falcon-profile:(start|end)/gi, '').trim().slice(0, max);
@@ -1538,23 +1742,11 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         about: clean(body.about, 400),
         skipped: body.skipped === true,
       };
-      const lines = [];
-      if (!profile.skipped) {
-        const stamp = `<!-- observed: ${new Date().toISOString().slice(0, 10)} | status: active -->`;
-        if (profile.name) lines.push(stamp, '', `- The user's name is ${profile.name}.`, '');
-        lines.push(stamp, '', profile.callMe.toLowerCase() === 'sir'
-          ? '- Always address the user as "sir" (in Russian: «сэр»).'
-          : `- Always address the user as "${profile.callMe}" instead of "sir", in every language.`, '');
-        if (profile.language !== 'auto') lines.push(stamp, '', `- Prefer ${profile.language} when the user's message does not make the language clear.`, '');
-        if (profile.about) lines.push(stamp, '', `- About the user and his work, in his own words: ${profile.about}`, '');
-      }
-      const userFile = path.join(api.workspaceDir(), 'USER.md');
-      if (fs.existsSync(path.dirname(userFile))) {
-        const existing = fs.existsSync(userFile) ? fs.readFileSync(userFile, 'utf8') : '# USER.md\n';
-        const without = existing.replace(/\r?\n*<!-- falcon-profile:start -->[\s\S]*?<!-- falcon-profile:end -->\r?\n*/g, '\n');
-        const block = lines.length ? `\n\n<!-- falcon-profile:start -->\n## From the user's own introduction\n\n${lines.join('\n').trim()}\n<!-- falcon-profile:end -->\n` : '\n';
-        fs.writeFileSync(userFile, without.trimEnd() + block);
-      }
+      // Choices made elsewhere in the window stay.
+      try { const before = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')); if (typeof before?.voiceNotes === 'boolean') profile.voiceNotes = before.voiceNotes; } catch { /* first time */ }
+      // USER.md, the engine's file about him: Falcon's short header and this introduction, in place of the
+      // engine's template (Nod plan 2.15); real notes taken since are kept.
+      try { await api.writeUserFile({ workspace: api.workspaceDir(), profile }); } catch { /* written again at the next start */ }
       fs.mkdirSync(path.dirname(api.profileFile()), { recursive: true });
       fs.writeFileSync(api.profileFile(), JSON.stringify(profile, null, 2));
       // Write the chosen form of address into Falcon's rules straight away.
@@ -1679,37 +1871,25 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     // ---- What Falcon learned: methods he saved when the user asked him to learn something ----
     // Kept by the engine's own learning store, which saves the earlier version before every change, so
     // removing one (archiving it) and bringing it back are both safe.
-    'GET /api/learned': async () => {
-      const { code, out } = await api.runEngine(['skills', 'workshop', 'list', '--json'], { timeoutMs: 120000 });
-      if (code !== 0) return { ok: false, error: 'I could not read what I have learned just now.' };
-      let doc;
-      try { doc = JSON.parse(out.slice(out.indexOf('{'))); } catch { return { ok: false, error: 'I could not read what I have learned just now.' }; }
-      await recheckPrograms();
-      const approved = readApproved();
-      const when = (item) => Number(item?.updatedAtMs || item?.archivedAtMs || item?.createdAtMs || 0) || null;
-      const learned = (Array.isArray(doc.skills) ? doc.skills : []).filter((s) => typeof s?.name === 'string' && LEARNED_NAME.test(s.name))
-        .map((s) => ({
-          name: s.name, about: ownWords(String(s.description || '')).slice(0, 300), when: when(s), files: Array.isArray(s.files) ? s.files.length : 0,
-          // Its programs, each with its text, so the user sees what he is allowing.
-          programs: learnedPrograms(s.name).map((file) => ({ file: path.basename(file), allowed: Boolean(approved[file]) && approved[file] === fileHash(file), text: readStart(file, 4000) })),
-        }));
-      const live = new Set(learned.map((s) => s.name));
-      // An archived skill may have several saved versions: show it once, and not at all if it is live again.
-      const removed = [...new Map((Array.isArray(doc.archived) ? doc.archived : []).filter((a) => typeof a?.name === 'string' && !live.has(a.name))
-        .map((a) => [a.name, { name: a.name, when: when(a) }])).values()];
-      return { ok: true, learned, removed };
-    },
+    'GET /api/learned': async () => learnedList(),
+    // Both answer with the whole new list, which saves the window a second slow engine start (Nod plan 2.3).
     'POST /api/learned/remove': async (body) => {
       const name = String(body.name || '');
       if (!LEARNED_NAME.test(name)) return { ok: false, error: 'That is not something I have learned.' };
       const { code } = await api.runEngine(['skills', 'workshop', 'archive', name, '--reason', 'Removed by the user in Falcon settings', '--json'], { timeoutMs: 120000 });
-      return code === 0 ? { ok: true } : { ok: false, error: 'I could not remove it just now. Please try again.' };
+      uncache('learned');
+      if (code !== 0) return { ok: false, error: 'I could not remove it just now. Please try again.' };
+      const list = await learnedList();
+      return { ...(list.ok ? list : {}), ok: true };
     },
     'POST /api/learned/restore': async (body) => {
       const name = String(body.name || '');
       if (!LEARNED_NAME.test(name)) return { ok: false, error: 'That is not something I have learned.' };
       const { code } = await api.runEngine(['skills', 'workshop', 'restore', name, '--json'], { timeoutMs: 120000 });
-      return code === 0 ? { ok: true } : { ok: false, error: 'I could not bring it back just now. Please try again.' };
+      uncache('learned');
+      if (code !== 0) return { ok: false, error: 'I could not bring it back just now. Please try again.' };
+      const list = await learnedList();
+      return { ...(list.ok ? list : {}), ok: true };
     },
     // ---- Which AI does what ----
     'GET /api/ai-jobs': async () => {
@@ -1775,7 +1955,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     'GET /api/repair/log': async () => ({ lines: api.repairs.status()?.log || [] }),
 
     // ---- Add-ons Falcon made for himself (stage 6): how many, and whether the engine loaded each ----
-    'GET /api/addons': async () => {
+    'GET /api/addons': async () => cached('addons', CACHE_MS, async () => {
       const own = listAddons(root);
       const git = findGit();
       const dir = engineDir(api.findEngine());
@@ -1793,7 +1973,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         }),
         patches,
       };
-    },
+    }),
 
     // ---- The owner's own changes (Workshop window) ----
     'GET /api/personal': async () => ({ changes: readChanges().map(({ id, title, at, on, state }) => ({ id, title, at, on, state })), busy: Boolean(rebuilding || adopting) }),
@@ -1878,12 +2058,37 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     // ---- Voice ----
     'GET /api/voice': async () => ({ available: Boolean(await api.voiceKey.get()) }),
 
+    // ---- Telegram voice notes through OpenRouter (Nod plan 2.10) ----
+    // Offered when OpenRouter is the only way to hear them: with an OpenAI key (or a ChatGPT sign-in) the
+    // engine already does it by itself.
+    'GET /api/voicenotes': async () => voiceNotesState(),
+    'POST /api/voicenotes': async (body) => {
+      const enabled = body.enabled === true;
+      const state = await voiceNotesState();
+      if (enabled && !state.available) return { ok: false, error: 'Voice notes on Telegram need an OpenRouter key here. With an OpenAI key, I already understand them by myself.', ...state };
+      let profile = {};
+      try { profile = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')); } catch { /* none yet */ }
+      if (!profile || typeof profile !== 'object' || Array.isArray(profile)) profile = {};
+      profile.voiceNotes = enabled;
+      fs.mkdirSync(path.dirname(api.profileFile()), { recursive: true });
+      fs.writeFileSync(api.profileFile(), JSON.stringify(profile, null, 2));
+      let applied = 'left-alone';
+      if (state.available) {
+        applied = await api.setupVoiceNotes({ step: async (what, args, input, { okIf } = {}) => {
+          const { code, out } = await api.runEngine(args, { timeoutMs: 300000 });
+          return code === 0 || Boolean(okIf && okIf.test(out));
+        } }).catch(() => 'refused');
+      }
+      if (applied === 'refused') return { ok: false, error: 'Your choice is saved, but my engine did not take it just now. I will try again at my next start.', ...(await voiceNotesState()) };
+      return { ok: true, ...(await voiceNotesState()) };
+    },
+
     // ---- Morning briefing: Falcon speaks first, once a day, in Telegram ----
-    'GET /api/briefing': async () => {
+    'GET /api/briefing': async () => cached('briefing', CACHE_MS, async () => {
       const job = (await briefingJobs())[0];
       const [minute, hour] = (job?.schedule?.expr || '0 8 * * *').split(' ');
       return { enabled: Boolean(job?.enabled), time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}` };
-    },
+    }),
     'POST /api/briefing': async (body) => {
       const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(body.time || ''));
       if (body.enabled && !match) return { ok: false, error: 'Choose a time first.' };
@@ -1917,14 +2122,12 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     },
 
     // ---- Connections ----
-    'GET /api/connections': async () => {
+    // An answer the engine could not give is not kept: the next visit asks again.
+    'GET /api/connections': async () => cached('connections', CACHE_MS, async () => {
       const { code, out } = await api.runEngine(['channels', 'list', '--json'], { timeoutMs: 40000 });
-      let telegram = false;
-      if (code === 0) {
-        try { telegram = Boolean(JSON.parse(out.slice(out.indexOf('{'))).chat?.telegram); } catch { /* unknown */ }
-      }
-      return { telegram };
-    },
+      if (code !== 0) throw new Error('unknown');
+      return { telegram: Boolean(JSON.parse(out.slice(out.indexOf('{'))).chat?.telegram) };
+    }).catch(() => ({ telegram: false })),
     'POST /api/telegram/connect': async (body) => {
       // The whole BotFather reply may be pasted: exactly one bot token is taken from it.
       const found = [...new Set(String(body.token || '').match(BOT_TOKEN_ANYWHERE) || [])];
@@ -1994,14 +2197,45 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       const result = await api.runEngine(['browser', '--browser-profile', 'user', 'tabs'], { timeoutMs: 45000 });
       return { ok: result.code === 0 };
     },
+    // The owner's answer. Ids as the engine gives them: raw, a plugin's "plugin:…", or the command line's
+    // "id64_…" display form (its raw id in base64url). Over the direct line when it is open, else by the
+    // engine's command line.
     'POST /api/approval': async (body) => {
-      if (!/^[\w-]{8,64}$/.test(body.id || '') || !['allow-once', 'deny'].includes(body.decision)) {
-        return { ok: false };
+      const id = String(body.id || '');
+      if (!/^(?:plugin:|id64_)?[\w-]{8,128}$/.test(id) || !FALCON_DECISIONS.includes(body.decision)) return { ok: false };
+      let raw = id;
+      if (id.startsWith('id64_')) {
+        const decoded = (() => { try { return Buffer.from(id.slice(5), 'base64url').toString('utf8'); } catch { return ''; } })();
+        if (/^(?:plugin:)?[\w-]{8,128}$/.test(decoded)) raw = decoded;
       }
-      const result = await api.runEngine(['approvals', 'resolve', body.id, body.decision, '--json'], { timeoutMs: 30000 });
-      return { ok: result.code === 0 };
+      const kind = pendingApprovals.get(raw)?.view.kind || pendingApprovals.get(id)?.view.kind || (raw.startsWith('plugin:') ? 'plugin' : 'exec');
+      let ok = false;
+      if (raw !== id || !id.startsWith('id64_')) {
+        if (api.directLine?.resolveApproval && api.directLine.connected?.()) {
+          try { await api.directLine.resolveApproval({ id: raw, kind, decision: body.decision }); ok = true; } catch { /* the command line below */ }
+        }
+      }
+      if (!ok) ok = (await api.runEngine(['approvals', 'resolve', id, body.decision, '--json'], { timeoutMs: 30000 })).code === 0;
+      // Answered (by this window, or first by someone else): gone from every open window.
+      if (ok) { dropApproval(raw); dropApproval(id); }
+      return { ok };
     },
   };
+
+  // A route that changes kept panel state clears it, before (so nothing in flight is kept) and after.
+  const CLEARS = {
+    'POST /api/telegram/connect': ['connections'],
+    'POST /api/telegram/pair': ['connections', 'briefing'],
+    'POST /api/personal/set': ['addons'],
+    'POST /api/personal/adapt': ['addons'],
+    'POST /api/repair/approve': ['addons'],
+    'POST /api/briefing': ['briefing'],
+    'POST /api/learned/allow': ['learned'],
+  };
+  for (const [route, keys] of Object.entries(CLEARS)) {
+    const inner = routes[route];
+    routes[route] = async (body) => { uncache(...keys); try { return await inner(body); } finally { uncache(...keys); } };
+  }
 
   function readText(req) {
     return new Promise((resolve, reject) => {
@@ -2034,10 +2268,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       if (![`127.0.0.1:${actualPort}`, `localhost:${actualPort}`].includes(req.headers.host)) return send(403, { error: 'Forbidden' });
       const url = new URL(req.url, `http://${req.headers.host}`);
 
-      if (req.method === 'GET' && UI_FILES[url.pathname]) {
-        const [file, type] = UI_FILES[url.pathname];
-        return send(200, fs.readFileSync(path.join(UI_DIR, file)), type);
-      }
+      const shownFile = req.method === 'GET' && !url.pathname.startsWith('/api/') ? uiFile(url.pathname, api.uiDir || UI_DIR) : null;
+      if (shownFile) return send(200, fs.readFileSync(shownFile.file), shownFile.type);
       if (req.method === 'GET' && url.pathname === '/api/events') {
         if (!sameToken(url.searchParams.get('token'))) return send(401, { error: 'Unauthorized' });
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -2046,6 +2278,10 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         // Something Falcon has to tell the owner since he last looked (his own changes after an update, say).
         const waiting = takeNotice();
         if (waiting) res.write(`event: notice\ndata: ${JSON.stringify({ text: waiting })}\n\n`);
+        // A window that (re)connects catches up at once: every approval still waiting, and the kept panel state.
+        for (const { view } of pendingApprovals.values()) res.write(`event: approval\ndata: ${JSON.stringify(view)}\n\n`);
+        for (const item of cachedValues()) res.write(`event: cache\ndata: ${JSON.stringify(item)}\n\n`);
+        keepApprovalLine();
         windowSeen = true;
         clearTimeout(idleTimer);
         req.on('close', () => { clients.delete(res); watchForGoodbye(); });
@@ -2185,6 +2421,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       for (const waiting of awaited.splice(0)) clearTimeout(waiting.timer);
       clearInterval(lineKeeper);
       clearInterval(creditWatch);
+      clearInterval(approvalLine);
+      for (const entry of pendingApprovals.values()) clearTimeout(entry.timer);
       for (const stop of followed.values()) { try { stop(); } catch { /* already ended */ } }
       try { api.directLine?.close(); } catch { /* already closed */ }
       clearTimeout(idleTimer);

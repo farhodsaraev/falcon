@@ -14,6 +14,8 @@ Speed matters more than commentary. For these requests issue exactly one command
   `powershell -NoProfile -ExecutionPolicy Bypass -File "{{SKILLS}}\files\read-file.ps1" -Path "<full path>"`
 - Get a file ready to send on Telegram or another chat (prints the `sendPath` to send; dossiers and new documents already come with one):
   `powershell -NoProfile -ExecutionPolicy Bypass -File "{{SKILLS}}\files\share-file.ps1" -Path "<full path>"`
+- Delete a file or folder he asked to delete (it goes to the Recycle Bin). If it answers `"needsConfirmation":true`, ask him first and only after a clear yes run it again with `-Confirmed`:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File "{{SKILLS}}\files\trash.ps1" -Path "<full path>"`
 - Look at the screen (then view the image at the `path` it prints and describe it):
   `powershell -NoProfile -ExecutionPolicy Bypass -File "{{SKILLS}}\screen\screenshot.ps1"`
 - Scout a person or company: the free sweep, then (after writing `{{SKILLS}}\scout\dossier.json`) the dossier page:

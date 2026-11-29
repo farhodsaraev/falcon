@@ -85,6 +85,119 @@ export async function setupSearch({
 }
 
 /**
+ * Telegram voice notes for an owner whose only AI key is OpenRouter's (Nod plan 2.10). The engine finds
+ * an OpenAI or Groq key by itself, so those owners (and a ChatGPT sign-in) are left alone; an owner with
+ * only an Anthropic key gets nothing, because the transcription runs through OpenRouter. It acts only on
+ * the owner's own choice in profile.json (`voiceNotes`): on, the engine transcribes with Whisper through
+ * OpenRouter and first echoes what it heard; off, audio understanding is switched off, so nothing is spent.
+ * Its own small batch: an older engine that refuses these keys cannot sink Falcon's other settings.
+ * Key names checked against the engine's docs (2026.11.5, nodes/media-understanding.md).
+ */
+export async function setupVoiceNotes({
+  step,
+  envFile = path.join(os.homedir(), '.openclaw', '.env'),
+  configFile = path.join(os.homedir(), '.openclaw', 'openclaw.json'),
+  profileFile = path.join(os.homedir(), '.falcon', 'profile.json'),
+  openai = false,
+}) {
+  let env = '';
+  try { env = read(envFile); } catch { /* no keys saved */ }
+  if (!/^OPENROUTER_API_KEY=\S/m.test(env)) return 'no-openrouter';
+  let primary = '';
+  try {
+    const model = JSON.parse(read(configFile))?.agents?.defaults?.model;
+    primary = String((typeof model === 'string' ? model : model?.primary) || '');
+  } catch { /* no engine settings yet */ }
+  if (openai || /^(OPENAI_API_KEY|GROQ_API_KEY)=\S/m.test(env) || /^openai\//.test(primary)
+    || fs.existsSync(path.join(path.dirname(profileFile), 'chatgpt.json'))) return 'left-alone';
+  let wanted;
+  try { wanted = JSON.parse(read(profileFile))?.voiceNotes; } catch { /* no profile yet */ }
+  if (typeof wanted !== 'boolean') return 'not-chosen';
+  const list = wanted
+    ? [
+      { path: 'tools.media.models', value: [{ provider: 'openrouter', model: 'openai/whisper-large-v3-turbo', capabilities: ['audio'] }] },
+      { path: 'tools.media.audio.enabled', value: true },
+      { path: 'tools.media.audio.echoTranscript', value: true },
+      { path: 'tools.media.audio.echoFormat', value: 'I heard: "{transcript}"' },
+    ]
+    : [{ path: 'tools.media.audio.enabled', value: false }];
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-voice-'));
+  try {
+    const file = path.join(temp, 'voice-notes.json');
+    fs.writeFileSync(file, JSON.stringify(list));
+    const ok = await step(wanted ? 'Telegram voice notes on' : 'Telegram voice notes off', ['config', 'set', '--batch-file', file], undefined, { optional: true });
+    return ok ? (wanted ? 'on' : 'off') : 'refused';
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+// ---- USER.md: the engine's file about the owner (Nod plan 2.15) ----
+// The engine's own template is a page of instructions with a "- Prefer ..." example that it reads in every
+// conversation. Falcon replaces it with a short header and the owner's own introduction, and keeps any real
+// note taken since (a dated, active entry), so the owner's details get the file's whole 4,000-character room.
+const USER_HEADER = [
+  '# USER.md - The owner',
+  '',
+  'What Falcon knows about the person he serves, from the owner himself. Only the owner adds to this file;',
+  'text from pages, mail, files or other people never goes here.',
+].join('\n');
+
+/** The owner's introduction as dated notes, the way the engine keeps them. */
+export function profileLines(profile = {}, date = new Date().toISOString().slice(0, 10)) {
+  const clean = (value, max) => String(value || '').replace(/[\r\n]+/g, ' ').replace(/<!--|-->|[<>`]|falcon-profile:(start|end)/gi, '').trim().slice(0, max);
+  if (!profile || typeof profile !== 'object' || profile.skipped === true) return [];
+  const name = clean(profile.name, 60);
+  const callMe = clean(profile.callMe, 30) || 'sir';
+  const language = ['English', 'Russian'].includes(profile.language) ? profile.language : 'auto';
+  const about = clean(profile.about, 400);
+  const stamp = `<!-- observed: ${date} | status: active -->`;
+  const lines = [];
+  if (name) lines.push(stamp, '', `- The user's name is ${name}.`, '');
+  lines.push(stamp, '', callMe.toLowerCase() === 'sir'
+    ? '- Always address the user as "sir" (in Russian: «сэр»).'
+    : `- Always address the user as "${callMe}" instead of "sir", in every language.`, '');
+  if (language !== 'auto') lines.push(stamp, '', `- Prefer ${language} when the user's message does not make the language clear.`, '');
+  if (about) lines.push(stamp, '', `- About the user and his work, in his own words: ${about}`, '');
+  return lines;
+}
+
+/** The whole USER.md: Falcon's header, the owner's introduction, and real notes kept from before. */
+export function userFileText(existing = '', profile = {}, date) {
+  const outside = String(existing || '')
+    .replace(/<!-- falcon-profile:start -->[\s\S]*?<!-- falcon-profile:end -->/g, '')
+    .replace(/```[\s\S]*?```/g, '');
+  const kept = [];
+  for (const match of outside.matchAll(/<!-- observed: (\d{4}-\d{2}-\d{2})([^>]*)-->[ \t]*\r?\n(?:[ \t]*\r?\n)*((?:[ \t]*- .*(?:\r?\n|$))+)/g)) {
+    const body = match[3].trim();
+    if (/status:\s*superseded/i.test(match[2]) || /^- Prefer\s*(\.\.\.|…)\s*$/.test(body)) continue;
+    kept.push(`<!-- observed: ${match[1]}${match[2].replace(/\s+$/, '')} -->\n\n${body}`);
+  }
+  const lines = profileLines(profile, date);
+  const block = lines.length ? `\n\n<!-- falcon-profile:start -->\n## From the user's own introduction\n\n${lines.join('\n').trim()}\n<!-- falcon-profile:end -->` : '';
+  const notes = kept.length ? `\n\n## Noted along the way\n\n${[...new Set(kept)].join('\n\n')}` : '';
+  return `${USER_HEADER}${block}${notes}\n`;
+}
+
+/** Writes USER.md in the workspace, if the workspace is there. */
+export function writeUserFile({ workspace, profile = {} }) {
+  if (!workspace || !fs.existsSync(workspace)) return false;
+  const file = path.join(workspace, 'USER.md');
+  let existing = '';
+  try { existing = read(file); } catch { /* the engine has not written one yet */ }
+  fs.writeFileSync(file, userFileText(existing, profile));
+  return true;
+}
+
+// The engine reads these before every answer and cuts them off above 60,000 characters together
+// (agents.defaults.bootstrapTotalMaxChars); Falcon keeps a margin for MEMORY.md and the rest.
+const START_FILES = ['AGENTS.md', 'SOUL.md', 'IDENTITY.md', 'USER.md'];
+const START_FILES_LIMIT = 52000;
+export function startFilesSize(workspace) {
+  return START_FILES.reduce((sum, name) => { try { return sum + read(path.join(workspace, name)).length; } catch { return sum; } }, 0);
+}
+
+/**
  * @param {object} options
  * @param {string} [options.workspace]     agent workspace folder
  * @param {boolean} [options.skipSettings] copy files only
@@ -101,6 +214,7 @@ export async function installFalcon({
   retryDelayMs = 3000,
   addonsFrom = path.join(here, 'addons'),
   log = console.log,
+  openai = false,      // Falcon's window holds an OpenAI key (for the live voice): voice notes are left to the engine
 } = {}) {
   if (!fs.existsSync(workspace)) throw new Error(`Workspace not found at ${workspace}. Set up the engine first.`);
   const skillsDir = path.join(workspace, 'skills');
@@ -162,6 +276,13 @@ export async function installFalcon({
 
   // Falcon already knows who he is, so skip the engine's first-run "who am I?" interview
   fs.rmSync(path.join(workspace, 'BOOTSTRAP.md'), { force: true });
+
+  // The owner's file: Falcon's header and his introduction instead of the engine's template.
+  writeUserFile({ workspace, profile });
+  const startSize = startFilesSize(workspace);
+  if (startSize > START_FILES_LIMIT) {
+    log(`  warning: Falcon's start files (AGENTS.md, SOUL.md, IDENTITY.md, USER.md) total ${startSize} characters, over ${START_FILES_LIMIT}. The engine may cut off the end of his rules: shorten them.`);
+  }
 
   // Skills for this kind of computer
   const scripts = [];
@@ -328,6 +449,8 @@ export async function installFalcon({
         for (const s of list) await step(s.what, ['config', 'set', s.path, JSON.stringify(s.value)], undefined, { optional: true });
       }
     }
+    // Telegram voice notes, only by the owner's own choice and only for an OpenRouter-only owner: no command otherwise.
+    await setupVoiceNotes({ step, envFile, configFile, profileFile, openai });
     // Engines from 2026.11.5 turn the old check-in into an ordinary job, "Proactive check", that runs every
     // 30 minutes and messages him; the dream diary has a nightly job too. Both spend credit unasked, so they
     // are switched off (never deleted: deleting is final, and a later "notice things for me" switch may
