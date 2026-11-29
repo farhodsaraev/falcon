@@ -73,11 +73,23 @@ test('the pack installs into a workspace and can be re-run without duplicating i
   // Mac: 5 + the three scout scripts + the document maker + the apps helper + share-file
   assert.equal(patterns.length, variant === 'windows' ? 14 : 11);
   assert.ok(!once.some((c) => c.startsWith('approvals allowlist add')), 'nothing needed adding one by one');
-  // 6, plus the check-in setting sent on its own for older engines.
-  assert.ok(firstRun.length <= 8, `few engine commands (${firstRun.length}): ${once.join(' | ')}`);
+  // Settings that stop unasked spending and close holes ride in the same batch.
+  assert.equal(settings['plugins.entries.memory-core.config.dreaming.enabled'], false, 'no nightly dream diary');
+  assert.equal(settings['browser.evaluateEnabled'], false, 'no page scripts in his Chrome');
+  assert.equal(settings['tools.exec.strictInlineEval'], true);
+  assert.equal(settings['tools.loopDetection.enabled'], true);
+  assert.equal(settings['agents.defaults.timeoutSeconds'], 1800);
+  assert.deepEqual(settings['tools.deny'], ['secrets']);
+  assert.ok(!Object.keys(settings).some((k) => k.startsWith('channels.telegram')), 'no Telegram keys before Telegram is linked');
+  // The engine's unasked jobs are looked up so they can be switched off.
+  assert.ok(once.includes('cron list --all --json'), 'background jobs are checked');
+  // 7, plus the check-in setting for older engines and the job list.
+  assert.ok(firstRun.length <= 9, `few engine commands (${firstRun.length}): ${once.join(' | ')}`);
   // His add-on, which keeps the engine's name out of messages, is copied beside the workspace and loaded from there.
   const addonDir = path.join(path.dirname(ws), 'falcon-words');
   assert.ok(fs.existsSync(path.join(addonDir, 'index.js')) && fs.existsSync(path.join(addonDir, 'openclaw.plugin.json')));
+  for (const part of ['words.js', 'guard.js', 'untrusted.js', 'detectors.js']) assert.ok(fs.existsSync(path.join(addonDir, part)), `the add-on carries ${part}`);
+  assert.ok(!fs.existsSync(path.join(addonDir, 'pairing.js')), 'pairing.js stays with the server');
   const addon = firstRun.find((c) => c.file?.some?.((s) => s.path === 'plugins.load.paths')).file;
   assert.deepEqual(addon.find((s) => s.path === 'plugins.load.paths').value, [addonDir]);
   assert.equal(addon.find((s) => s.path === 'plugins.entries.falcon-words.enabled').value, true);
@@ -255,4 +267,29 @@ test('add-ons Falcon made are copied beside the engine settings and loaded; one 
   assert.deepEqual(paths, ['C:/elsewhere/kept', path.join(root, 'falcon-words'), copied]);
   assert.equal(batch.find((s) => s.path === 'plugins.entries.falcon-coin.enabled').value, true);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("only the engine's own unasked jobs are switched off, and the check-in job is remembered", async () => {
+  const { unaskedJob, quietBackgroundJobs } = await import('../falcon-agent/install-falcon.mjs');
+  const jobs = [
+    { id: 'p1', name: 'Proactive check (falcon)', enabled: true, schedule: { kind: 'every', everyMs: 1800000 }, payload: { kind: 'agentTurn', message: 'check in' } },
+    { id: 'd1', name: 'Memory Dreaming Promotion', enabled: true, declarationKey: 'memory-core:memory-dreaming-promotion', schedule: { kind: 'cron', expr: '0 3 * * *' }, payload: { kind: 'agentTurn' } },
+    { id: 'b1', name: 'Falcon morning briefing', enabled: true, schedule: { kind: 'cron', expr: '0 8 * * *' }, payload: { kind: 'agentTurn' } },
+    { id: 'u1', name: 'Proactive check for my plants', enabled: true, schedule: { kind: 'every', everyMs: 60000 }, payload: { kind: 'agentTurn' } },
+    { id: 'u2', name: 'Memory Dreaming Promotion', enabled: true, description: 'my own job' },
+    { id: 'p2', name: 'Proactive check', enabled: false, schedule: { kind: 'every', everyMs: 1800000 }, payload: { kind: 'agentTurn' } },
+  ];
+  assert.deepEqual(jobs.map(unaskedJob), ['proactive', 'dreaming', null, null, null, 'proactive']);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-jobs-'));
+  const calls = [];
+  const runEngine = async (args) => { calls.push(args.join(' ')); return args[1] === 'list' ? { code: 0, out: `note
+${JSON.stringify({ jobs })}` } : { code: 0, out: '' }; };
+  const off = await quietBackgroundJobs({ runEngine, stateDir: dir });
+  assert.deepEqual(calls, ['cron list --all --json', 'cron disable p1', 'cron disable d1']);
+  assert.deepEqual(off.map((o) => o.id), ['p1', 'd1']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'proactive-check.json'), 'utf8')).id, 'p2', 'the last check-in job seen is kept for a later switch');
+  // An unreadable list changes nothing.
+  const none = await quietBackgroundJobs({ runEngine: async () => ({ code: 1, out: 'gateway down' }) });
+  assert.deepEqual(none, []);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

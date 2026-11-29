@@ -1,6 +1,11 @@
 // Falcon's add-on for his engine: every message on its way to the user (Telegram and other chats)
-// passes through falconWords, so the engine's own name never reaches him.
+// passes through falconWords, so the engine's own name, window-only marks and secrets never reach him.
+// Only registration lives here. Each later part (the gate, outside-text marks, detectors) registers in its
+// own try/catch, so a fault in one part never loses the others or the words.
 import { falconWords } from './words.js';
+import * as guard from './guard.js';
+import * as untrusted from './untrusted.js';
+import * as detectors from './detectors.js';
 
 export default {
   id: 'falcon-words',
@@ -17,5 +22,8 @@ export default {
       const text = falconWords(payload.text);
       return text !== payload.text ? { payload: { ...payload, text } } : undefined;
     });
+    for (const part of [guard, untrusted, detectors]) {
+      try { part.register?.(api); } catch { /* that part stays off */ }
+    }
   },
 };

@@ -106,23 +106,51 @@ export async function saveWorkshop({ git, dir, message }) {
   return (await w(['rev-parse', 'HEAD'])).out.trim();
 }
 
-/** Runs Falcon's automatic tests in the workshop. */
-export function testWorkshop({ dir, node = process.execPath, timeoutMs = 15 * 60000 }) {
+/**
+ * Runs Falcon's automatic tests in the workshop: all of them, or only `files` (paths inside `dir`).
+ * Resolves with { ok, tests, pass, fail, skipped, todo, failing }. A count the summary does not give is -1.
+ */
+export function testWorkshop({ dir, node = process.execPath, timeoutMs = 15 * 60000, files: only }) {
   return new Promise((resolve) => {
     let files = [];
-    try { files = fs.readdirSync(path.join(dir, 'test')).filter((f) => f.endsWith('.test.js')).map((f) => path.join(dir, 'test', f)); } catch { /* no tests */ }
-    if (!files.length) return resolve({ ok: false, tests: 0, pass: 0, fail: 0, failing: [], error: 'This copy of Falcon has no tests.' });
+    if (only) files = only.map((f) => path.resolve(dir, f)).filter((f) => fs.existsSync(f));
+    else { try { files = fs.readdirSync(path.join(dir, 'test')).filter((f) => f.endsWith('.test.js')).map((f) => path.join(dir, 'test', f)); } catch { /* no tests */ } }
+    if (!files.length) return resolve({ ok: false, tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0, failing: [], error: only ? 'None of these test files is there.' : 'This copy of Falcon has no tests.' });
     // A test run started from inside another one would report to it instead of printing its results.
     const env = { ...process.env, NODE_NO_WARNINGS: '1' };
     delete env.NODE_TEST_CONTEXT;
     execFile(node, ['--test', ...files], { cwd: dir, windowsHide: true, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env }, (err, stdout, stderr) => {
-      const out = `${stdout || ''}${stderr || ''}`;
-      const n = (key) => Number((out.match(new RegExp(`^ℹ ${key} (\\d+)`, 'm')) || [])[1] ?? -1);
-      const failing = [...new Set([...out.matchAll(/^✖ (.+?) \(\d/gm)].map((m) => m[1]))];
-      const result = { tests: n('tests'), pass: n('pass'), fail: n('fail'), failing };
-      resolve({ ...result, ok: !err && result.fail === 0 && result.pass > 0 });
+      resolve({ ...readTestSummary(`${stdout || ''}${stderr || ''}`), exited: err ? 'with an error' : 'cleanly' });
     });
-  });
+  }).then(({ exited, ...result }) => ({ ...result, ok: exited === 'cleanly' && result.fail === 0 && result.pass > 0 }));
+}
+
+/** The counts and the failing tests from the summary that `node --test` prints at its end. */
+export function readTestSummary(out) {
+  const text = String(out || '');
+  const n = (key) => Number((text.match(new RegExp(`^ℹ ${key} (\\d+)`, 'm')) || [])[1] ?? -1);
+  const failing = [...new Set([...text.matchAll(/^✖ (.+?) \(\d/gm)].map((m) => m[1]))];
+  return { tests: n('tests'), pass: n('pass'), fail: n('fail'), skipped: n('skipped'), todo: n('todo'), failing };
+}
+
+/**
+ * A second, separate copy of the workshop's starting point (`base`), in a temporary folder, for checks that
+ * need the code as it was before the change. The workshop copy itself is never disturbed.
+ */
+export async function createBaseCopy({ git, dir, base }) {
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-base-'));
+  fs.rmSync(copy, { recursive: true, force: true });
+  const r = await runGit(git, ['worktree', 'add', '--quiet', '--detach', copy, base], { cwd: dir, timeoutMs: 300000 });
+  if (r.code !== 0) { fs.rmSync(copy, { recursive: true, force: true }); throw new Error(`The copy of the code before the change could not be made: ${r.out.trim()}`); }
+  return copy;
+}
+
+/** Removes the copy made by createBaseCopy. */
+export async function removeBaseCopy({ git, dir, copy }) {
+  if (!copy) return;
+  if (dir && fs.existsSync(dir)) await runGit(git, ['worktree', 'remove', '--force', copy], { cwd: dir });
+  fs.rmSync(copy, { recursive: true, force: true, maxRetries: 5 });
+  if (dir && fs.existsSync(dir)) await runGit(git, ['worktree', 'prune'], { cwd: dir });
 }
 
 /** Starts the workshop copy's window server on its own, checks that it answers, and stops it. */

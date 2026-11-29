@@ -284,6 +284,15 @@ async function showCurrentModel() {
   mindAsked = 0;
   await refreshMind();
   $('model-now').textContent = mindName || 'the default model';
+  showCredit();
+}
+// What OpenRouter has billed, in one sentence (no AI is used; the server asks OpenRouter at most once a minute).
+async function showCredit() {
+  try {
+    const credit = await window.falcon.credit();
+    $('credit-panel').hidden = !credit.openrouter || !credit.line;
+    $('credit-line').textContent = credit.line || '';
+  } catch { $('credit-panel').hidden = true; }
 }
 
 // ---- The AI Falcon thinks with, shown in the title bar and under each answer ----
@@ -974,8 +983,12 @@ try { if (localStorage.getItem('falcon-wide') === 'yes') setWide(true); } catch 
 let chatsReady = false;
 const chats = createChats({ load: window.falcon.loadChats, save: window.falcon.saveChats }, undefined,
   (message) => { $('chat-error').textContent = message; });
+// A history that cannot be loaded must not lock Falcon: he starts a fresh one in memory and says so.
+// (The server has already put an unreadable file aside, so nothing old is overwritten.)
 chats.load().then(() => { chatsReady = true; renderChats(); }).catch(() => {
-  $('chat-error').textContent = 'Chats could not be loaded. Please restart Falcon and check your disk.';
+  chatsReady = true;
+  renderChats();
+  $('chat-error').textContent = 'Your past chats could not be loaded, so I started a fresh history.';
 });
 const pendingChats = new Map();
 window.falconChatId = () => chats.id();
@@ -1185,7 +1198,11 @@ async function sendToFalcon(text, shown = text) {
     clearInterval(patience);
     if ($('reply').classList.contains('waiting')) { $('reply').classList.remove('waiting'); $('reply').textContent = ''; }
   };
-  const fail = (message) => { failed = true; clearWaiting(); answer = message; $('reply').textContent = message; $('reply').classList.add('bad'); };
+  // The cause in one sentence, and below it the AI service's own words (keys masked) for whoever helps him.
+  const fail = (message, details = '') => {
+    failed = true; clearWaiting(); answer = message; $('reply').textContent = message; $('reply').classList.add('bad');
+    if (details) { const more = document.createElement('div'); more.className = 'fail-details'; more.textContent = `Details: ${details}`; $('reply').append(more); }
+  };
   try {
     await window.falcon.chat(text, {
       onDelta: (piece) => {
@@ -1237,7 +1254,9 @@ async function sendToFalcon(text, shown = text) {
 }
 
 let stopChat = null;
-$('ask-send').addEventListener('click', (event) => { if (busy && stopChat) { event.preventDefault(); stopChat(); } });
+// Send is a plain button, not the form's submit button: Enter in the box submits the form, and while Falcon
+// works that must never press Stop (it used to cancel his request when the owner typed a follow-up).
+$('ask-send').addEventListener('click', () => { if (busy) { if (stopChat) stopChat(); } else sendToFalcon($('ask-text').value.trim()); });
 $('ask').addEventListener('submit', (event) => { event.preventDefault(); sendToFalcon($('ask-text').value.trim()); });
 for (const chip of document.querySelectorAll('[data-ask]')) {
   chip.addEventListener('click', () => sendToFalcon(chip.dataset.ask));

@@ -17,7 +17,7 @@ test('versions are compared part by part', () => {
 // One Falcon with stand-ins for everything an update touches.
 // engineAfter: 'ok' (installed, exit 0), 'stopped' (installed, but the updater reports failure and leaves the
 // engine stopped, as seen on a real Windows PC), 'failed' (not installed), 'dead' (installed, never starts again)
-async function falcon({ mine, published, engineNow, installed = true, engineAfter = 'ok', offline = false }) {
+async function falcon({ mine, published, engineNow, installed = true, engineAfter = 'ok', offline = false, release = null }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-update-button-'));
   const did = [];
   let engine = engineNow;
@@ -31,6 +31,8 @@ async function falcon({ mine, published, engineNow, installed = true, engineAfte
     engineReady: async () => running,
     updateWakeMs: 1,
     appInfo: () => mine,
+    // No published release yet, unless a test gives one: then the newest package.json on main is read.
+    latestRelease: async () => (typeof release === 'function' ? release() : release),
     engineVersion: () => engine,
     isInstalledCopy: () => installed,
     runInstaller: () => did.push('installer'),
@@ -141,5 +143,19 @@ test('Update: a failed engine update starts the old engine again; one that never
     assert.equal(r.ok, false);
     assert.match(r.error, /did not start again\. Restart the computer/);
     assert.ok(!f.did.includes('re-taught'));
+  } finally { await f.server.close(); }
+});
+
+test('Update: a published, checksummed release is what is offered, and a broken one offers nothing', async () => {
+  const manifest = { version: '0.5.0', engine: '2026.11.5', commit: 'a'.repeat(40), zip: { name: 'falcon-0.5.0.zip', size: 10, sha256: 'b'.repeat(64) }, notes: '' };
+  let f = await falcon({ mine: { version: '0.4.1', falconEngine: '2026.11.5' }, published: { version: '9.9.9' }, engineNow: '2026.11.5', release: manifest });
+  try {
+    const status = await f.status();
+    assert.deepEqual([status.falconNewer, status.latest], [true, '0.5.0'], 'the release wins over the newest file on main');
+  } finally { await f.server.close(); }
+  f = await falcon({ mine: { version: '0.4.1', falconEngine: '2026.11.5' }, published: { version: '9.9.9' }, engineNow: '2026.11.5', release: () => { throw new Error('tampered'); } });
+  try {
+    const status = await f.status();
+    assert.deepEqual([status.falconNewer, status.latest], [false, null], 'nothing is offered from a release that fails its checks');
   } finally { await f.server.close(); }
 });

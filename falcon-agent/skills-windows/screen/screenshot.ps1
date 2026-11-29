@@ -15,7 +15,15 @@ try {
   $small = New-Object System.Drawing.Bitmap $bmp, $w, $h
   $small.Save($out, [System.Drawing.Imaging.ImageFormat]::Jpeg)
   $g.Dispose(); $bmp.Dispose(); $small.Dispose()
-  @{ ok = $true; path = $out; width = $w; height = $h } | ConvertTo-Json -Compress
+  $result = @{ ok = $true; path = $out; width = $w; height = $h }
+  # Best effort: if the box with the cursor is a password box, say so (passwordFocused), so nothing is
+  # typed into it. UI Automation (the Windows interface that reads controls) is loaded only for this.
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($focused -and $focused.Current.IsPassword) { $result.passwordFocused = $true }
+  } catch { }
+  $result | ConvertTo-Json -Compress
 } catch {
   @{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
 }

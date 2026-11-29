@@ -19,6 +19,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "{{SKILL_DIR}}\apps.ps1" -Do
 - Working inside an app: look with the screen skill (view the picture), then `-Do click -X <x> -Y <y>` with pixels from that picture, `-Do type -Text "..."`, `-Do keys -Keys "ctrl+f"` or `-Do scroll -Direction down`. Take a new picture after every action that changes the screen.
 - `type` puts the text where the cursor is in that app's window, in one go (any language, any length), and puts the user's clipboard back afterwards. It never presses Enter. Click into the right box first (with computer control), then type. Inside the text, write double quotes as “ ” and never as plain " marks.
 
+- `keys` refuses Windows system shortcuts (any Windows-key combination, Alt+Tab, Alt+F4, Ctrl+Esc, Ctrl+Alt+Del, Ctrl+Shift+Esc, Print Screen). To close an app, use `-Do close -Name "..."`.
+- `type` and `keys` refuse when the cursor is in a password box (ask the user to type it), when the Windows Run box is in front, when Falcon's own window is in front, and when the app named with `-Name` could not be brought to the front. Nothing is typed then.
+
 - `open` starts the app (or brings it forward if it is already open) and waits for its window: `{"ok":true,"app":"Telegram","title":"...","started":true}`. Then continue inside it with computer control.
 - If the name is not found, the error lists similar apps; `installed` lists what is there.
 - `close` asks the app to close the normal way and never forces it. Ask the user first if it may hold unsaved work.

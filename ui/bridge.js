@@ -20,6 +20,7 @@
   window.falcon = {
     state: () => call('GET', '/api/state'),
     loadChats: () => call('GET', '/api/chats'),
+    credit: () => call('GET', '/api/credit'),
     saveChats: (chats) => call('POST', '/api/chats', { chats }),
     forgetChat: (id) => call('POST', '/api/chats/forget', { id }),
     setup: (key, accepted, model, chatgpt = false) => call('POST', '/api/setup', { key, accepted, model, chatgpt }),
@@ -117,7 +118,7 @@
           if (event === 'pending' && onPending) onPending(payload);
           if (event === 'scout' && onScout) onScout(payload);
           if (event === 'dossier' && onDossier) onDossier(payload.name);
-          if (event === 'error') onError(payload.text);
+          if (event === 'error') onError(payload.text, payload.details || '');
         }
       }
     },

@@ -93,3 +93,14 @@ test('Credit: a key with its own spending limit used up is told apart from an em
     assert.match(said, /openrouter\.ai\/settings\/keys/);
   } finally { await f.server.close(); }
 });
+
+test('Credit: the AI key tab gets one line of what OpenRouter billed', async () => {
+  const f = await falcon({ credit: 'ok' });
+  try {
+    const got = await (await fetch(`http://127.0.0.1:${f.server.port}/api/credit`, { headers: { 'X-Falcon-Token': f.server.token } })).json();
+    assert.equal(got.openrouter, true);
+    assert.equal(got.state, 'ok');
+    assert.match(got.line, /\$5\.00 left on your account\. This key may spend \$4\.80 more before its limit\./);
+    assert.ok(!got.line.includes('sk-or'), 'no key in the line');
+  } finally { await f.server.close(); }
+});

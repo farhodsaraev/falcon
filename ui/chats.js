@@ -10,7 +10,8 @@ function createChats(storage, makeId = () => crypto.randomUUID(), report = () =>
     return queue;
   };
   return {
-    async load() { chats = await storage.load(); if (!Array.isArray(chats)) throw new Error('Invalid history'); },
+    // An unusable history leaves an empty one in memory, so Falcon keeps working.
+    async load() { const loaded = await storage.load(); if (!Array.isArray(loaded)) throw new Error('Invalid history'); chats = loaded; },
     id: () => active,
     list: () => [...chats].reverse().sort((a, b) => b.date.localeCompare(a.date)),
     current: () => chats.find((c) => c.id === active),

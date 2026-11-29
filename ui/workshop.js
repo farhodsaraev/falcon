@@ -65,10 +65,14 @@ function render(s) {
   // The real cost: as billed when the AI company reports it, otherwise worked out from the text each step used
   // and the published prices (your own key through OpenRouter, and Codex, report none). Else the estimate.
   const amount = (usd) => (usd < 1 ? `${Math.max(1, Math.round(usd * 100))} cents` : `${usd.toFixed(2)} US dollars`);
-  const cost = !(s.cost > 0) ? `estimate: ${s.estimate}. The exact cost is on your key's page with the AI company`
-    : s.costEstimated ? `cost so far: about ${amount(s.cost)}, worked out from the text used and the published prices`
-      : `cost so far: ${amount(s.cost)}, as billed`;
-  $('w-meta').textContent = `${s.model}, done by ${s.tool} · ${seconds(took)} · ${cost}.`;
+  // A step whose price is not published is never shown as free: it says "price unknown".
+  const unknown = s.costUnknown ? (s.cost > 0 ? ', plus a step whose price is unknown' : '') : '';
+  const cost = !(s.cost > 0) ? (s.costUnknown ? `cost so far: price unknown (the AI company did not say, and its price is not published). Estimate: ${s.estimate}`
+    : `estimate: ${s.estimate}. The exact cost is on your key's page with the AI company`)
+    : s.costEstimated ? `cost so far: about ${amount(s.cost)}${unknown}, worked out from the text used and the published prices`
+      : `cost so far: ${amount(s.cost)}${unknown}, as billed`;
+  const limit = s.limit > 0 ? ` · limit for this repair: ${s.limit < 1 ? `${Math.round(s.limit * 100)} cents` : `${Number.isInteger(s.limit) ? s.limit : s.limit.toFixed(2)} US dollars`}` : '';
+  $('w-meta').textContent = `${s.model}, done by ${s.tool} · ${seconds(took)} · ${cost}${limit}.`;
   $('w-phase').textContent = PHASES[s.phase] || s.phase;
   $('w-phase').className = `phase ${busy ? 'working' : s.phase}`;
   // Redrawn only when the steps change; the clock of the step under way is updated in place (tick below).
@@ -91,6 +95,9 @@ function render(s) {
   $('w-said').textContent = s.said ? `${s.tool === 'Codex' ? 'Codex' : 'Falcon'} says: ${s.said}` : '';
   $('w-tests').textContent = !s.tests ? '' : s.tests.ok ? `All ${s.tests.pass} of Falcon's tests pass${s.starts ? ', and this copy of him starts.' : '.'}`
     : `${s.tests.fail} of ${s.tests.tests} tests fail: ${(s.tests.failing || []).slice(0, 5).join('; ')}`;
+  // The test check: no test removed or skipped, and the new tests fail without the change.
+  if (s.integrity && !s.integrity.ok) $('w-tests').textContent += ` But the tests were weakened: ${s.integrity.problems.slice(0, 3).join('; ')}.`;
+  else if (s.integrity?.waived?.length) $('w-tests').textContent += ` You asked to change the tests, so this is allowed: ${s.integrity.waived.slice(0, 3).join('; ')}.`;
   const review = [];
   if (s.review?.skipped) review.push(`No second opinion: ${s.review.skipped}.`);
   else if (s.review?.ok) review.push(`A second AI model${s.review.model ? ` (${s.review.model})` : ''} found no problems.`);
@@ -103,6 +110,9 @@ function render(s) {
   if (diffKey !== shownDiff) { shownDiff = diffKey; showDiff(s.diff || []); }
   $('w-stop').hidden = !busy || s.phase === 'switching';
   $('w-approve').hidden = s.phase !== 'ready';
+  // A change that holds something like a key or password can only be refused.
+  $('w-approve').disabled = Boolean(s.blocked);
+  $('w-approve').title = s.blocked ? 'This change contains something that looks like a key or password, so it cannot be switched on.' : '';
   $('w-preview').hidden = s.phase !== 'ready';
   $('w-refuse').hidden = !['ready', 'failed'].includes(s.phase);
   $('w-new').hidden = !['stopped', 'refused', 'approved'].includes(s.phase);
@@ -145,7 +155,7 @@ async function act(button, work, done) {
     const r = await work();
     if (!r.ok) note('w-message', r.error, 'bad');
     else if (done) note('w-message', done, 'ok');
-  } catch { note('w-message', 'Falcon could not be reached.', 'bad'); } finally { button.disabled = false; }
+  } catch { note('w-message', 'Falcon could not be reached.', 'bad'); } finally { button.disabled = button === $('w-approve') && Boolean(current?.blocked); }
 }
 $('w-stop').addEventListener('click', () => act($('w-stop'), () => window.falcon.repairStop()));
 $('w-refuse').addEventListener('click', () => act($('w-refuse'), () => window.falcon.repairRefuse()));

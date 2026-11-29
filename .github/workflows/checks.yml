@@ -1,0 +1,65 @@
+name: Checks
+
+# Fast checks on every push and pull request: all automatic tests (no todo tests, no skips beyond the
+# platform skips in test/allowed-skips.json), a syntax check of every script, and a parse of every
+# PowerShell file. A fault is found minutes after a push, before it can reach an owner.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The installer gives owners the newest LTS Node.js, so the checks use the same.
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+
+      - name: Automatic tests
+        run: node scripts/check-tests.mjs
+
+      - name: Syntax check of every script
+        shell: powershell
+        run: |
+          $failed = @()
+          $files = Get-ChildItem -Path src, ui, scripts, falcon-agent, installer -Recurse -File -Include *.js, *.mjs -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\node_modules\\' }
+          foreach ($f in $files) {
+            node --check $f.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += $f.FullName }
+          }
+          "checked $($files.Count) scripts"
+          if ($failed.Count) { "syntax errors in:"; $failed; exit 1 }
+
+      - name: Parse every PowerShell file
+        shell: powershell
+        run: |
+          $failed = 0
+          $files = Get-ChildItem -Recurse -File -Filter *.ps1 | Where-Object { $_.FullName -notmatch '\\(\.git|node_modules)\\' }
+          foreach ($f in $files) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+            foreach ($e in $errors) {
+              "$($f.FullName):$($e.Extent.StartLineNumber): $($e.Message)"
+              $failed++
+            }
+          }
+          "parsed $($files.Count) PowerShell files"
+          if ($failed) { "$failed parse error(s)"; exit 1 }

@@ -1,23 +1,81 @@
+# Adapted from Nod deployment/n8n/install.ps1 (Apache-2.0); changed: release lookup only (Falcon's falcon-vX.Y.Z tag, release-win32.json, one zip checked by size and SHA-256), main.zip fallback until the first release, -Channel dev, -Version, -Force.
 # Falcon installer for Windows. No administrator rights needed.
 #
 # One line, pasted into PowerShell:
 #   irm https://raw.githubusercontent.com/farhodsaraev/falcon/main/installer/install.ps1 | iex
 # Or from a downloaded copy of the package:
 #   powershell -ExecutionPolicy Bypass -File install.ps1
+# With options (a pinned version, or the newest files from main):
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/farhodsaraev/falcon/main/installer/install.ps1))) -Version 0.4.1
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/farhodsaraev/falcon/main/installer/install.ps1))) -Channel dev
 #
 # It copies Falcon to this user's app folder, makes sure Node.js is present,
 # puts a Falcon icon on the Desktop and in the Start menu, and opens Falcon's window.
 # The window itself then asks for the AI key and finishes the setup.
+# By default it installs the newest published release, after checking its size and SHA-256 fingerprint.
 param(
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Falcon"),
-  [string]$ZipUrl = "",          # where falcon.zip is hosted
+  [string]$ZipUrl = "",          # where falcon.zip is hosted (skips the release lookup and its checks)
+  [ValidateSet("stable", "dev")]
+  [string]$Channel = "stable",   # dev: the newest files from main, untested
+  [string]$Version = "",         # a pinned release, e.g. 0.4.1, instead of the newest
+  [switch]$Force,                # allow installing an older release over a newer one
   [switch]$NoShortcuts,
   [switch]$NoLaunch
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$FalconZipUrl = if ($ZipUrl) { $ZipUrl } else { "https://github.com/farhodsaraev/falcon/archive/refs/heads/main.zip" }
+$MainZipUrl = "https://github.com/farhodsaraev/falcon/archive/refs/heads/main.zip"
+$Releases = "https://github.com/farhodsaraev/falcon/releases"
 function Say([string]$text) { Write-Host "  $text" }
+
+# The newest release's tag, from where GitHub's "latest release" link points (no GitHub API).
+# $null when the repository has no release yet. Throws when the link points anywhere unexpected.
+function Get-LatestReleaseTag {
+  try {
+    $redirect = Invoke-WebRequest -Uri "$Releases/latest/download/release-win32.json" -MaximumRedirection 0 -UseBasicParsing -ErrorAction SilentlyContinue
+  } catch {
+    $redirect = $_.Exception.Response
+  }
+  if (-not $redirect) { return $null }                  # no answer at all: treated like no release
+  $status = [int]$redirect.StatusCode
+  if ($status -eq 404) { return $null }
+  # Windows PowerShell 5.1 gives a web response whose Headers['Location'] is a string; PowerShell 7
+  # throws with an HttpResponseMessage whose Headers.Location is a Uri (or, with no throw, a string array).
+  $location = if ($PSVersionTable.PSEdition -eq 'Core' -and $redirect -is [System.Net.Http.HttpResponseMessage]) { $redirect.Headers.Location } else { $redirect.Headers['Location'] }
+  $locations = @($location | Where-Object { $_ })
+  if ($status -ne 302 -or $locations.Count -ne 1) {
+    if ($status -lt 300 -or $status -ge 400) { return $null }   # no redirect: no release to point at
+    throw "The latest Falcon release is invalid."
+  }
+  $targetUrl = [Uri]"$($locations[0])"
+  if (-not $targetUrl.IsAbsoluteUri) { throw "The latest Falcon release is invalid." }
+  $match = [regex]::Match($targetUrl.AbsolutePath, '^/farhodsaraev/falcon/releases/download/(falcon-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))/release-win32\.json$')
+  if ($targetUrl.Scheme -ne 'https' -or $targetUrl.Host -ne 'github.com' -or $targetUrl.Port -ne 443 -or $targetUrl.UserInfo -or $targetUrl.Query -or $targetUrl.Fragment -or -not $match.Success -or $match.Groups[1].Value.Length -gt 70) {
+    throw "The latest Falcon release is invalid."
+  }
+  return $match.Groups[1].Value
+}
+
+# Reads and checks every field of a release's release-win32.json. Throws on any problem.
+function Get-ReleaseManifest([string]$tag) {
+  $version = $tag.Substring(8)
+  $response = Invoke-WebRequest -Uri "$Releases/download/$tag/release-win32.json" -UseBasicParsing
+  if ($response.RawContentStream.Length -gt 2097152) { throw "The Falcon release file is too large." }
+  $manifest = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
+  $zipInfo = $manifest.zip
+  $size = if ($zipInfo) { $zipInfo.size } else { $null }
+  if (-not ($manifest.version -is [string]) -or $manifest.version -cne $version -or
+      -not ($manifest.commit -is [string]) -or $manifest.commit -cnotmatch '^[a-f0-9]{40}$' -or
+      -not ($manifest.engine -is [string]) -or $manifest.engine -cnotmatch '^\d{4}\.\d{1,2}\.\d{1,3}(-[\w.]{1,20})?$' -or
+      -not ($manifest.notes -is [string]) -or $manifest.notes.Length -gt 4000 -or
+      -not $zipInfo -or -not ($zipInfo.name -is [string]) -or $zipInfo.name -cne "falcon-$version.zip" -or
+      -not ($zipInfo.sha256 -is [string]) -or $zipInfo.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+      -not ($size -is [int] -or $size -is [long]) -or [long]$size -lt 1 -or [long]$size -gt 209715200) {
+    throw "The Falcon release file is invalid, so nothing was installed."
+  }
+  return $manifest
+}
 
 Write-Host ""
 Write-Host "  F A L C O N"
@@ -66,6 +124,48 @@ function Find-Package([string]$dir) {
 }
 
 $local = Find-Package $PSScriptRoot
+# Download and check before anything of an installed Falcon is touched, so a failed download keeps him.
+$release = $null
+$tag = $null
+$unpacked = $null
+if (-not $local) {
+  # Where Falcon comes from: a pinned release (checked), the newest release (checked), or main.zip.
+  if (-not $ZipUrl -and $Channel -ne "dev") {
+    if ($Version) {
+      if ($Version -cnotmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "The version $Version is not a Falcon version (like 0.4.1)." }
+      $tag = "falcon-v$Version"
+    } else {
+      $tag = Get-LatestReleaseTag
+    }
+    if ($tag) { $release = Get-ReleaseManifest $tag }
+    else { Say "Warning: no published Falcon release was found, so the newest files from main are installed instead." }
+  }
+  $FalconZipUrl = if ($ZipUrl) { $ZipUrl } elseif ($release) { "$Releases/download/$tag/$($release.zip.name)" } else { $MainZipUrl }
+  # Never replace a newer Falcon with an older release, unless asked to (-Force).
+  $installedPackage = Join-Path $app "package.json"
+  if ($release -and -not $Force -and (Test-Path -LiteralPath $installedPackage -PathType Leaf)) {
+    $installedVersion = ""
+    try { $installedVersion = "$((Get-Content -LiteralPath $installedPackage -Raw | ConvertFrom-Json).version)" } catch { }
+    if ($installedVersion -cmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -and [version]$installedVersion -gt [version]$release.version) {
+      throw "Falcon $installedVersion is newer than the release $($release.version), so he was kept. Add -Force to install the older one."
+    }
+  }
+  if ($release) { Say "Downloading Falcon $($release.version)..." } else { Say "Downloading Falcon..." }
+  $zip = Join-Path $env:TEMP ("falcon-package-" + [guid]::NewGuid().ToString().Substring(0, 8) + ".zip")
+  $unpacked = Join-Path $env:TEMP ("falcon-package-" + [guid]::NewGuid().ToString().Substring(0, 8))
+  Invoke-WebRequest -UseBasicParsing $FalconZipUrl -OutFile $zip
+  if ($release) {
+    if ((Get-Item -LiteralPath $zip).Length -ne [long]$release.zip.size -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $release.zip.sha256) {
+      Remove-Item $zip -Force
+      throw "The Falcon download is incomplete or changed (it did not match its checksum), so nothing was installed. Run this command again."
+    }
+  }
+  Expand-Archive $zip -DestinationPath $unpacked -Force
+  Remove-Item $zip -Force
+  $found = Get-ChildItem $unpacked -Recurse -Filter launch.js | Where-Object { $_.FullName -like "*\src\app\launch.js" } | Select-Object -First 1
+  if (-not $found) { Remove-Item $unpacked -Recurse -Force; throw "The downloaded Falcon package is incomplete." }
+  $local = Split-Path (Split-Path (Split-Path $found.FullName -Parent) -Parent) -Parent
+}
 # A running Falcon keeps his folder in use, even after his window is closed. Close him before
 # replacing his files (only Falcon's own processes: those started from his folder or his window profile).
 $running = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
@@ -77,20 +177,11 @@ if ($running) {
 }
 if (Test-Path $app) { Remove-Item $app -Recurse -Force }
 New-Item -ItemType Directory -Force $app | Out-Null
-if ($local) {
-  Say "Copying Falcon..."
-  Copy-Falcon $local
-} else {
-  Say "Downloading Falcon..."
-  $zip = Join-Path $env:TEMP "falcon-package.zip"
-  $unpacked = Join-Path $env:TEMP ("falcon-package-" + [guid]::NewGuid().ToString().Substring(0, 8))
-  Invoke-WebRequest -UseBasicParsing $FalconZipUrl -OutFile $zip
-  Expand-Archive $zip -DestinationPath $unpacked -Force
-  $found = Get-ChildItem $unpacked -Recurse -Filter launch.js | Where-Object { $_.FullName -like "*\src\app\launch.js" } | Select-Object -First 1
-  if (-not $found) { throw "The downloaded Falcon package is incomplete." }
-  Copy-Falcon (Split-Path (Split-Path (Split-Path $found.FullName -Parent) -Parent) -Parent)
-  Remove-Item $zip, $unpacked -Recurse -Force
-}
+Say "Copying Falcon..."
+Copy-Falcon $local
+# Which release this is (version, source commit, checksum), for later checks.
+if ($release) { [IO.File]::WriteAllText((Join-Path $app "release-win32.json"), ($release | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false)) }
+if ($unpacked) { Remove-Item $unpacked -Recurse -Force }
 if (-not (Test-Path (Join-Path $app "src\app\launch.js"))) { throw "The Falcon package is incomplete." }
 
 # ---- 2. Node.js (official build, checksum verified, per-user) ----

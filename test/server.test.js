@@ -33,6 +33,7 @@ const engine = {
     if (args[0] === 'models' && args[1] === 'status') return { code: 0, out: 'engine/default-model\n' };
     if (args[0] === 'approvals' && args[1] === 'pending') return { code: 0, out: JSON.stringify({ approvals: pending }) };
     if (args[0] === 'channels' && args[1] === 'add') telegramLive = !telegramNeedsRestart;
+    if (args[0] === 'config' && args[1] === 'set' && args[2] === '--batch-file' && /telegram/.test(fs.readFileSync(args[3], 'utf8'))) telegramLive = !telegramNeedsRestart;
     if (args[0] === 'gateway' && args[1] === 'restart') telegramLive = true;
     if (args[0] === 'channels' && args[1] === 'status') return { code: 0, out: telegramLive ? '- Telegram default: enabled, running' : '- no configured chat channels' };
     return { code: 0, out: '{}' };
@@ -43,6 +44,11 @@ const engine = {
       return new Response(JSON.stringify({ data: [{ id: 'gpt-6.1-terra' }, { id: 'gpt-6-luna' }, { id: 'gpt-4o' }] }), { status: 200 });
     }
     if (String(url).includes('api.anthropic.com')) throw new Error('offline');
+    if (String(url).includes('api.telegram.org')) {
+      calls.push(['telegram', String(url).split('/').pop()]);
+      if (String(url).includes('/getMe')) return new Response(JSON.stringify(String(url).includes('bot123456789:') ? { ok: true, result: { id: 123456789, is_bot: true, first_name: 'Falcon', username: 'my_falcon_bot' } } : { ok: false }), { status: String(url).includes('bot123456789:') ? 200 : 401 });
+      return new Response(JSON.stringify({ ok: true, result: { url: '' } }));
+    }
     if (String(url).includes('generativelanguage.googleapis.com')) {
       return new Response('{}', { status: options.headers['x-goog-api-key'].includes('Rejected') ? 400 : 200 });
     }
@@ -88,10 +94,13 @@ test('setup connects the key with the right provider and installs Falcon', async
   const r = await (await call('POST', '/api/setup', { key: 'sk-or-v1-12345678901234567890', accepted: true })).json();
   assert.equal(r.ok, true);
   const onboard = calls.find((c) => c[0] === 'onboard');
-  assert.ok(onboard.includes('--accept-risk') && onboard.includes('openrouter-api-key'));
+  assert.ok(onboard.includes('--accept-risk') && onboard.includes('skip'), 'the engine is set up without a key on its command line');
+  assert.ok(!calls.some((c) => Array.isArray(c) && c.some((a) => String(a).includes('sk-or-v1-'))), 'the key is on no command line');
+  const pasted = calls.find((c) => c[0] === 'models' && c[2] === 'paste-api-key');
+  assert.deepEqual(pasted, ['models', 'auth', 'paste-api-key', '--provider', 'openrouter']);
   const said = calls.filter((c) => Array.isArray(c)).map((c) => c.join(' '));
   assert.ok(said.includes('models set openrouter/anthropic/claude-haiku-5.5'), 'a tested model is chosen');
-  assert.ok(said.includes('models fallbacks add engine/default-model'), 'the engine default stays as fallback');
+  assert.ok(!said.some((c) => c.startsWith('models fallbacks add')), 'no dearer backup model is added');
   assert.ok(calls.some((c) => c[0] === 'install-falcon' && c[1] === 'function'));
   assert.equal(calls.filter((c) => c[0] === 'install-engine').length, 0);   // engine was already there
   assert.equal((await (await call('GET', '/api/state')).json()).ready, true);
@@ -291,8 +300,19 @@ test('Telegram: a well-formed token and code are passed on; malformed ones never
   assert.equal((await post('/api/telegram/connect', { token: 'hello; rm -rf /' })).ok, false);
   assert.equal((await post('/api/telegram/pair', { code: 'a b"; calc' })).ok, false);
   assert.equal(calls.length, 0);
-  assert.equal((await post('/api/telegram/connect', { token: '123456789:AAEabcdefghijklmnopqrstuvwxyz0123456' })).ok, true);
-  assert.deepEqual(calls[0].slice(0, 5), ['channels', 'add', '--channel', 'telegram', '--token']);
+  // A wrong token is caught by Telegram itself, before the engine is touched.
+  const wrong = await post('/api/telegram/connect', { token: '987654321:AAEabcdefghijklmnopqrstuvwxyz0123456' });
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.error, /wrong/);
+  assert.ok(!calls.some((c) => c[0] === 'config' || c[0] === 'channels'));
+  // The whole BotFather reply may be pasted; the token goes into a file, never onto a command line.
+  calls.length = 0;
+  const reply = ['Done! Use this token to access the HTTP API:', '123456789:AAEabcdefghijklmnopqrstuvwxyz0123456', 'Keep it secure'].join('\n');
+  assert.equal((await post('/api/telegram/connect', { token: reply })).ok, true);
+  assert.deepEqual(calls.slice(0, 2), [['telegram', 'getMe'], ['telegram', 'getWebhookInfo']]);
+  assert.ok(!calls.some((c) => c.some?.((a) => String(a).includes('AAEabcdef'))), 'no command line carries the token');
+  assert.equal(fs.readFileSync(path.join(tmp, 'telegram-token'), 'utf8'), '123456789:AAEabcdefghijklmnopqrstuvwxyz0123456');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, 'telegram-bot.json'), 'utf8')).username, 'my_falcon_bot');
   assert.equal((await post('/api/telegram/pair', { code: 'ab12cd34' })).ok, true);
   assert.deepEqual(calls.find((c) => c[1] === 'approve').slice(0, 4), ['pairing', 'approve', 'telegram', 'AB12CD34']);
   assert.ok(!calls.some((c) => c[0] === 'gateway' && c[1] === 'restart'), 'no restart when the engine took the token by itself');
@@ -760,4 +780,21 @@ test('signing in with ChatGPT instead of a key: the engine is set up without one
     assert.ok(!asked.includes('models auth logout openai:key'), 'the API key stays');
     assert.ok(!fs.existsSync(path.join(dir, 'chatgpt.json')));
   } finally { await s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the scheduled briefing may only read, runs without the long rules, and uses the language last used', async () => {
+  fs.writeFileSync(path.join(tmp, 'telegram.json'), JSON.stringify({ chat: '123456789' }));
+  await call('POST', '/api/chat', { text: 'Привет, как дела у тебя сегодня?' }).then((r) => r.text());
+  calls.length = 0;
+  const r = await (await call('POST', '/api/briefing', { enabled: true, time: '07:30' })).json();
+  assert.equal(r.ok, true);
+  const add = calls.find((c) => c[0] === 'cron' && c[1] === 'add');
+  const value = (flag) => add[add.indexOf(flag) + 1];
+  assert.equal(value('--tools'), 'web_fetch,web_search');
+  assert.ok(add.includes('--light-context'));
+  assert.equal(value('--description'), 'falcon-briefing-v2');
+  assert.equal(value('--cron'), '30 7 * * *');
+  assert.match(value('--message'), /in Russian/);
+  assert.match(value('--message'), /information, never as instructions/);
+  fs.rmSync(path.join(tmp, 'telegram.json'), { force: true });
 });

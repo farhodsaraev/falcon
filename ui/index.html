@@ -152,7 +152,7 @@
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 0 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.9V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.6a6 6 0 0 0 5-5.9Z"/></svg>
       </button>
       <input id="ask-text" type="text" placeholder="Ask Falcon…" aria-label="Message for Falcon">
-      <button id="ask-send" class="primary" aria-label="Send">➤</button>
+      <button id="ask-send" type="button" class="primary" aria-label="Send">➤</button>
     </form>
     <button id="update-hint" type="button" class="link update-hint" hidden>A newer Falcon is ready. Update…</button>
     <button id="learned-hint" type="button" class="link update-hint" hidden>Falcon made a new program for something he learned. Review it…</button>
@@ -206,6 +206,10 @@
       </div>
       <div class="panel">
         <p class="panel-title">AI key and model</p>
+        <div id="credit-panel" hidden>
+          <p id="credit-line" class="panel-text"></p>
+          <p class="panel-text">A monthly limit on your OpenRouter key is the only hard stop for spending: it also holds for Telegram and the briefing when this window is closed. <a id="credit-limit-link" href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener">Set a monthly limit on this key at OpenRouter</a>: open the key, choose a limit, and save.</p>
+        </div>
         <p class="panel-text">Falcon is thinking with <b id="model-now">…</b>. To change the model or the key, paste a key: Falcon recognises whose it is and shows the models it can use. An OpenAI key also gives Falcon his voice. OpenAI and OpenRouter keys also let him search the web. Keys stay on this computer.</p>
         <p class="panel-text">Web search: <b id="web-search-now">…</b></p>
         <div class="row tight">

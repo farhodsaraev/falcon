@@ -132,3 +132,37 @@ test('a workshop made before other changes is not switched in, so nothing is und
   assert.match(r.error, /older Falcon/);
   assert.ok(fs.existsSync(path.join(app, 'NOTICE')), 'the other change is still there');
 });
+
+test('the test summary gives skipped and to-do tests too, and a run can be limited to some files', { skip }, async () => {
+  const { readTestSummary } = await import('../src/app/workshop.js');
+  assert.deepEqual(readTestSummary('✖ broken (1.2ms)\nℹ tests 4\nℹ pass 1\nℹ fail 1\nℹ skipped 1\nℹ todo 1\n'), { tests: 4, pass: 1, fail: 1, skipped: 1, todo: 1, failing: ['broken'] });
+  assert.equal(readTestSummary('nothing').skipped, -1, 'a count that is not there');
+  const { home, history } = pretendFalcon();
+  await history.init();
+  const ws = await createWorkshop({ history, id: 'counts', home });
+  fs.writeFileSync(path.join(ws.dir, 'test', 'later.test.js'), "import { test } from 'node:test';\ntest.skip('not yet', () => {});\ntest.todo('some day');\ntest('works', () => {});\n");
+  const all = await testWorkshop({ dir: ws.dir });
+  assert.deepEqual([all.ok, all.pass, all.skipped, all.todo], [true, 2, 1, 1]);
+  const one = await testWorkshop({ dir: ws.dir, files: ['test/ok.test.js'] });
+  assert.deepEqual([one.ok, one.tests, one.skipped], [true, 1, 0]);
+  const none = await testWorkshop({ dir: ws.dir, files: ['test/missing.test.js'] });
+  assert.equal(none.ok, false);
+  removeWorkshop({ id: 'counts', home });
+});
+
+test('a second copy of the code before the change is separate from the workshop, and is removed', { skip }, async () => {
+  const { createBaseCopy, removeBaseCopy } = await import('../src/app/workshop.js');
+  const { home, history } = pretendFalcon();
+  await history.init();
+  const ws = await createWorkshop({ history, id: 'base-copy', home });
+  fs.writeFileSync(path.join(ws.dir, 'src', 'app', 'server.js'), 'changed in the workshop\n');
+  await saveWorkshop({ git, dir: ws.dir, message: 'a change' });
+  const copy = await createBaseCopy({ git, dir: ws.dir, base: ws.base });
+  assert.equal(fs.readFileSync(path.join(copy, 'src', 'app', 'server.js'), 'utf8'), SERVER, 'the code before the change');
+  fs.writeFileSync(path.join(copy, 'test', 'ok.test.js'), 'changed in the copy\n');
+  assert.equal((await runGit(git, ['status', '--porcelain'], { cwd: ws.dir })).out.trim(), '', 'the workshop is not disturbed');
+  await removeBaseCopy({ git, dir: ws.dir, copy });
+  assert.ok(!fs.existsSync(copy));
+  assert.ok(!(await runGit(git, ['worktree', 'list'], { cwd: ws.dir })).out.includes(path.basename(copy)), 'Git forgets the copy');
+  removeWorkshop({ id: 'base-copy', home });
+});

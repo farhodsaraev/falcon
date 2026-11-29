@@ -186,7 +186,9 @@ export async function installFalcon({
   const addonDir = path.join(path.dirname(workspace), 'falcon-words');
   fs.rmSync(addonDir, { recursive: true, force: true });
   fs.mkdirSync(addonDir, { recursive: true });
-  for (const file of ['index.js', 'words.js', 'package.json', 'openclaw.plugin.json']) {
+  // The whole folder, except pairing.js: the server runs that one to patch the engine; it is not part of the add-on.
+  for (const file of fs.readdirSync(path.join(here, 'engine-addon'))) {
+    if (file === 'pairing.js' || !/\.(js|json)$/.test(file)) continue;
     fs.copyFileSync(path.join(here, 'engine-addon', file), path.join(addonDir, file));
   }
   // Add-ons Falcon made for himself (self-repair plan, stage 6): each folder in falcon-agent/addons is copied
@@ -259,11 +261,42 @@ export async function installFalcon({
   // leaves chatgpt.json beside his profile).
   if (!fs.existsSync(path.join(path.dirname(profileFile), 'chatgpt.json'))) set('a quicker engine start', 'plugins.entries.codex.enabled', false, { optional: true });
   set('a quicker engine start (2)', 'plugins.entries.xai.enabled', false, { optional: true });
+  // Safety and spending settings, checked against the engine's own documentation (2026.11.5). They join the
+  // main batch.
+  const safe = (what, key, value) => set(what, key, value, { optional: true });
+  // No AI work the user did not ask for: the engine's nightly "dream diary" runs on his model and costs
+  // credit each night (its job is also switched off below, in case the setting is refused).
+  safe('no nightly dream diary', 'plugins.entries.memory-core.config.dreaming.enabled', false);
+  // A program allowed to run may not be handed a hidden script on its command line without asking again.
+  safe('ask again for inline scripts', 'tools.exec.strictInlineEval', true);
+  // A run that repeats the same tool call over and over is stopped instead of spending credit.
+  safe('stop tool loops', 'tools.loopDetection.enabled', true);
+  // No turn runs for hours: the engine's default is 48 hours, which a stuck run spends on credit.
+  safe('a time limit for one request', 'agents.defaults.timeoutSeconds', 1800);
+  safe('a time limit for helpers', 'agents.defaults.subagents.runTimeoutSeconds', 300);
+  // Page scripts in his own signed-in Chrome stay off: a page with hidden instructions could otherwise
+  // make the AI run code inside his mail or bank. Falcon reads pages with snapshots instead.
+  safe('no page scripts in his Chrome', 'browser.evaluateEnabled', false);
+  // The engine's "secrets" tool waits 15 minutes for an answer on an engine screen Falcon never shows.
+  safe('no hidden secrets prompt', 'tools.deny', ['secrets']);
+  // His Telegram bot talks to him alone: no groups, no link previews, paragraphs kept together, and a
+  // size limit for pictures and files. Only once Telegram is linked: these keys alone must not make the
+  // engine think a bot is set up.
+  const telegramSets = [];
+  const tg = (what, key, value) => { telegramSets.push({ what, path: key, value, optional: true }); };
   // His own Telegram chat (saved by Falcon's window at pairing) as the default, so "send it to me on
   // Telegram" works from his window and by voice too, not only from inside Telegram.
   try {
     const chat = String(JSON.parse(fs.readFileSync(path.join(path.dirname(profileFile), 'telegram.json'), 'utf8')).chat || '');
-    if (/^-?\d{5,}$/.test(chat)) set('his Telegram chat', 'channels.telegram.defaultTo', chat);
+    if (/^-?\d{5,}$/.test(chat)) {
+      set('his Telegram chat', 'channels.telegram.defaultTo', chat);
+      tg('Telegram: no groups', 'channels.telegram.groupPolicy', 'allowlist');
+      tg('Telegram: no link previews', 'channels.telegram.linkPreview', false);
+      tg('Telegram: whole paragraphs', 'channels.telegram.streaming.chunkMode', 'newline');
+      tg('Telegram: file size limit', 'channels.telegram.mediaMaxMb', 20);
+      // The engine then knows which Telegram messages are the owner's; pairing stays on for linking.
+      tg('Telegram: the owner', 'commands.ownerAllowFrom', [`telegram:${chat}`]);
+    }
   } catch { /* not paired yet */ }
   // Hands for desktop apps: the engine's desktop control stays off until it is switched on by name.
   // On Windows this makes the computer tool work. On a Mac it is tried; the apps skill, which commands
@@ -283,10 +316,23 @@ export async function installFalcon({
     if (!await step(`${sets.length} settings at once`, ['config', 'set', '--batch-file', batchFile], undefined, { optional: true })) {
       for (const s of sets) await step(s.what, ['config', 'set', s.path, String(s.value)], undefined, { optional: s.optional });
     }
-    // No background check-ins. Engines from 2026.11.5 have no such monitor (scheduled checks became
-    // ordinary automation jobs) and reject the setting, so it is sent on its own and may fail harmlessly;
-    // in the batch it made every other setting fail with it.
+    // No background check-ins on engines older than 2026.11.5. Newer ones reject the setting (their
+    // check-in is an ordinary job, switched off below), so it is sent on its own and may fail harmlessly.
     await step('no background check-ins', ['config', 'set', 'agents.defaults.heartbeat.every', '0m'], undefined, { okIf: /Unrecognized key: "heartbeat"/i, optional: true });
+    // Telegram settings once linked: their own batch, and one by one if it is refused.
+    for (const [name, list] of [['Telegram settings', telegramSets]]) {
+      if (!list.length) continue;
+      const file = path.join(temp, `${name.split(' ')[0].toLowerCase()}.json`);
+      fs.writeFileSync(file, JSON.stringify(list.map(({ path: key, value }) => ({ path: key, value }))));
+      if (!await step(`${list.length} ${name}`, ['config', 'set', '--batch-file', file], undefined, { optional: true })) {
+        for (const s of list) await step(s.what, ['config', 'set', s.path, JSON.stringify(s.value)], undefined, { optional: true });
+      }
+    }
+    // Engines from 2026.11.5 turn the old check-in into an ordinary job, "Proactive check", that runs every
+    // 30 minutes and messages him; the dream diary has a nightly job too. Both spend credit unasked, so they
+    // are switched off (never deleted: deleting is final, and a later "notice things for me" switch may
+    // turn the check back on). Found by an exact match, so no job of his is ever touched.
+    await quietBackgroundJobs({ runEngine, log, results, stateDir: path.dirname(profileFile) });
 
     // Load his add-on from its folder. Kept out of the main batch: if an engine ever refuses these keys,
     // only this step is lost. Loaded straight from the folder, not "installed", because installing makes
@@ -338,6 +384,39 @@ export async function installFalcon({
   if (!named) await step('name by id', ['agents', 'set-identity', '--agent', 'falcon', '--name', 'Falcon']);
   // A refused batch is not a failure in itself: what counts is that its settings then went in one by one.
   return { ok: results.every((r) => r.ok || r.optional), settings: results };
+}
+
+/** Which engine jobs Falcon switches off: the engine's own unasked ones, matched exactly. */
+export function unaskedJob(job) {
+  if (!job || typeof job !== 'object' || typeof job.id !== 'string' || !job.id) return null;
+  const name = String(job.name || '');
+  const text = JSON.stringify(job.payload || {});
+  if (/^Proactive check( \([\w .-]+\))?$/.test(name) && (job.payload?.kind || job.payloadKind || 'agentTurn') === 'agentTurn'
+    && (job.schedule?.kind === 'every' || !job.schedule) && !/morning briefing/i.test(text)) return 'proactive';
+  if (job.declarationKey === 'memory-core:memory-dreaming-promotion' || (name === 'Memory Dreaming Promotion' && /managed-by=memory-core/.test(String(job.description || '')))) return 'dreaming';
+  return null;
+}
+
+export async function quietBackgroundJobs({ runEngine, log = () => {}, results = [], stateDir }) {
+  const listed = await runEngine(['cron', 'list', '--all', '--json'], { timeoutMs: 120000 });
+  let jobs = [];
+  try { jobs = JSON.parse(listed.out.slice(listed.out.indexOf('{'))).jobs || []; } catch { /* unreadable */ }
+  if (listed.code !== 0) { log('  skipped background jobs: the job list could not be read'); results.push({ what: 'background jobs', ok: false, optional: true }); return []; }
+  const off = [];
+  for (const job of jobs) {
+    const kind = unaskedJob(job);
+    if (!kind) continue;
+    if (kind === 'proactive' && stateDir) {
+      try { fs.writeFileSync(path.join(stateDir, 'proactive-check.json'), JSON.stringify({ id: job.id, name: job.name })); } catch { /* kept for later only */ }
+    }
+    if (job.enabled === false) continue;
+    const { code, out } = await runEngine(['cron', 'disable', job.id], { timeoutMs: 120000 });
+    const ok = code === 0;
+    results.push({ what: `switch off "${job.name}"`, ok, optional: true });
+    log(ok ? `  ok    switch off "${job.name}"` : `  skipped switch off "${job.name}": ${String(out).trim().split('\n')[0]}`);
+    if (ok) off.push({ id: job.id, kind });
+  }
+  return off;
 }
 
 // Run directly from a terminal
