@@ -1,8 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { idleSpend } from '../scripts/idle-spend.mjs';
+import fs from 'node:fs';
+// A check for the maker's copy: an installed Falcon (and its self-repair workshop) has no scripts folder.
+const present = fs.existsSync(new URL('../scripts/idle-spend.mjs', import.meta.url));
+const { idleSpend } = present ? await import('../scripts/idle-spend.mjs') : {};
+const check = present ? test : test.skip;
 
-test('the idle-spend check lists enabled jobs that wake the AI unasked, never the briefing', async () => {
+check('the idle-spend check lists enabled jobs that wake the AI unasked, never the briefing', async () => {
   const now = Date.parse('2026-11-29T12:00:00Z');
   const jobs = [
     { id: 'b', name: 'falcon-morning-briefing', enabled: true },

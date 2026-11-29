@@ -284,6 +284,9 @@ function Copy-Falcon([string]$from, [string]$to) {
   # The licence of OpenClaw, the engine Falcon runs on, travels with every copy.
   $notice = Join-Path $from "NOTICE"
   if (Test-Path $notice) { Copy-Item $notice (Join-Path $to "NOTICE") -Force }
+  # The full Apache-2.0 licence text that NOTICE refers to (for code adapted from Nod) travels with it too.
+  $licences = Join-Path $from "LICENSES"
+  if (Test-Path $licences) { Copy-Item $licences $to -Recurse -Force }
   # The uninstaller and the icon among the hidden icons
   New-Item -ItemType Directory -Force (Join-Path $to "installer") | Out-Null
   foreach ($file in "uninstall.ps1", "tray.ps1") {

@@ -12,6 +12,8 @@ const rel = (file) => path.relative(root, file).replace(/\\/g, '/');
 
 // Folders that are not part of the product: history, packages, plans (which may name the source), build output.
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'docs', 'dist', '.claude']);
+// The maker's full copy of the repository, as opposed to an installed Falcon or its workshop.
+const fullRepo = fs.existsSync(path.join(root, 'scripts', 'release.mjs'));
 const CODE = /\.(js|mjs|cjs|ps1|psm1|sh|cmd|css|html)$/i;
 // The header form; built from parts so this file does not carry the header itself.
 const SOURCE = ['N', 'od'].join('');
@@ -105,7 +107,8 @@ test('each file with adapted code has the header line and is listed in NOTICE, a
   const problems = [];
   for (const r of listed) {
     const text = textOf.get(r);
-    if (!fs.existsSync(path.join(root, r))) problems.push(`${r}: listed in NOTICE but does not exist`);
+    // An installed copy carries only what Falcon needs to run, so listed developer files may be absent there.
+    if (!fs.existsSync(path.join(root, r))) { if (fullRepo) problems.push(`${r}: listed in NOTICE but does not exist`); }
     else if (text === undefined || !hasHeader(text)) problems.push(`${r}: listed in NOTICE but has no "Adapted from" header line at its top`);
   }
   for (const [r, text] of textOf) {

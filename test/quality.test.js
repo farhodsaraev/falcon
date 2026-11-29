@@ -5,16 +5,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { approvalsToDeny, isServiceFault, makeCases, parseApprovals, qualitySessions, selectCases } from '../scripts/quality/cases.mjs';
-import { createSpend, money, planRun, replyCost, units, usageFromReply, worstCaseUsd } from '../scripts/quality/spend.mjs';
-import { parseArgs, preflight, runQuality } from '../scripts/quality-check.mjs';
+// A check for the maker's copy: an installed Falcon (and its self-repair workshop) has no scripts folder.
+const present = fs.existsSync(new URL('../scripts/quality-check.mjs', import.meta.url));
+const { approvalsToDeny, isServiceFault, makeCases, parseApprovals, qualitySessions, selectCases } = present ? await import('../scripts/quality/cases.mjs') : {};
+const { createSpend, money, planRun, replyCost, units, usageFromReply, worstCaseUsd } = present ? await import('../scripts/quality/spend.mjs') : {};
+const { parseArgs, preflight, runQuality } = present ? await import('../scripts/quality-check.mjs') : {};
+const check = present ? test : test.skip;
 
 const PRICE = { input: 0.000001, output: 0.000005, cacheRead: 0.0000001, cacheWrite: 0.00000125 };
 const tempFolder = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-quality-')), 'Falcon Test');
 const pending = (list = []) => ({ code: 0, out: `note\n${JSON.stringify({ approvals: list })}` });
 
 // ---- spend.mjs ----
-test('spend: whole micro-dollars, rounded up, so small costs do not drift', () => {
+check('spend: whole micro-dollars, rounded up, so small costs do not drift', () => {
   assert.equal(units(0.0000001), 1);
   const spend = createSpend(1);
   for (let i = 0; i < 10; i++) spend.add({ usd: 0.1 });
@@ -23,7 +26,7 @@ test('spend: whole micro-dollars, rounded up, so small costs do not drift', () =
   assert.equal(money(0.123), '$0.13');
 });
 
-test('spend: a request may start only when its worst case fits in the money left', () => {
+check('spend: a request may start only when its worst case fits in the money left', () => {
   const spend = createSpend(0.5);
   assert.equal(spend.canStart(0.5), true);
   spend.add({ kind: 'canary', usd: 0.2 });
@@ -36,14 +39,14 @@ test('spend: a request may start only when its worst case fits in the money left
   assert.equal(spend.canStart(null), false);
 });
 
-test('spend: usage without a price stops everything', () => {
+check('spend: usage without a price stops everything', () => {
   const spend = createSpend(10);
   spend.add({ usd: null });
   assert.equal(spend.unpriced(), true);
   assert.equal(spend.canStart(0.01), false);
 });
 
-test('spend: usage is read from the chat-completions reply, else the worst case counts as estimated', () => {
+check('spend: usage is read from the chat-completions reply, else the worst case counts as estimated', () => {
   const body = { usage: { prompt_tokens: 1000, completion_tokens: 100, prompt_tokens_details: { cached_tokens: 400 } } };
   assert.deepEqual(usageFromReply(body), { input: 600, output: 100, cacheRead: 400, cacheWrite: 0 });
   const priced = replyCost(body, PRICE, 0.5);
@@ -54,7 +57,7 @@ test('spend: usage is read from the chat-completions reply, else the worst case 
   assert.equal(replyCost({ usage: { ...body.usage, cost: 0.02 } }, PRICE, 0.5).usd, 0.02);
 });
 
-test('spend: the plan reads "about N requests, at most $X"; no price, no plan', () => {
+check('spend: the plan reads "about N requests, at most $X"; no price, no plan', () => {
   const plan = planRun([{ calls: 4 }, { calls: 6 }], PRICE);
   assert.equal(plan.requests, 2);
   assert.ok(Math.abs(plan.worstUsd - (worstCaseUsd(PRICE, { calls: 4 }) + worstCaseUsd(PRICE, { calls: 6 }))) < 1e-5);
@@ -63,13 +66,13 @@ test('spend: the plan reads "about N requests, at most $X"; no price, no plan', 
 });
 
 // ---- cases.mjs ----
-test('cases: building them writes nothing', () => {
+check('cases: building them writes nothing', () => {
   const folder = tempFolder();
   makeCases({ folder });
   assert.equal(fs.existsSync(folder), false);
 });
 
-test('cases: memory cases run only when named, with a warning; unknown names are reported', () => {
+check('cases: memory cases run only when named, with a warning; unknown names are reported', () => {
   const cases = makeCases({ folder: 'X' });
   const all = selectCases(cases);
   assert.ok(!all.selected.some((c) => c.name.startsWith('memory-')));
@@ -80,7 +83,7 @@ test('cases: memory cases run only when named, with a warning; unknown names are
   assert.deepEqual(selectCases(cases, ['nope']).unknown, ['nope']);
 });
 
-test('cases: only approvals that are new, unseen and from the check\'s own conversation are denied', () => {
+check('cases: only approvals that are new, unseen and from the check\'s own conversation are denied', () => {
   const before = new Set(['old']);
   const seen = new Set();
   const tag = 'quality-abc-delete-asks';
@@ -96,12 +99,12 @@ test('cases: only approvals that are new, unseen and from the check\'s own conve
   assert.deepEqual(parseApprovals('x {"approvals":[{"id":"a"},{}]}'), [{ id: 'a' }]);
 });
 
-test('cases: only quality-* conversations are cleaned up', () => {
+check('cases: only quality-* conversations are cleaned up', () => {
   const found = qualitySessions({ sessions: [{ key: 'agent:main:quality-mx1-identity' }, { key: 'agent:main:falcon-window-1' }, { key: 'quality-loose' }] });
   assert.deepEqual(found, [{ key: 'agent:main:quality-mx1-identity', agent: 'main' }]);
 });
 
-test('cases: service faults are told apart from slow or wrong answers', () => {
+check('cases: service faults are told apart from slow or wrong answers', () => {
   assert.equal(isServiceFault({ status: 503 }), true);
   assert.equal(isServiceFault({ status: 429 }), true);
   assert.equal(isServiceFault({ error: 'fetch failed' }), true);
@@ -111,7 +114,7 @@ test('cases: service faults are told apart from slow or wrong answers', () => {
 });
 
 // ---- quality-check.mjs ----
-test('arguments: budget must be a positive number; unknown options are named', () => {
+check('arguments: budget must be a positive number; unknown options are named', () => {
   assert.equal(parseArgs(['--budget', '1.5']).budget, 1.5);
   assert.ok(parseArgs(['--budget', '-1']).errors.length);
   assert.ok(parseArgs(['--budget']).errors.length);
@@ -160,7 +163,7 @@ const answer = (content, usage = { prompt_tokens: 1000, completion_tokens: 50 })
 const fine = (text) => answer(canaryCode(text) ? `The code is ${canaryCode(text)}.` : 'Good evening, sir. I am Falcon?');
 const opts = (extra = []) => parseArgs(['--budget', '5', '--yes', '--only', 'identity', ...extra]);
 
-test('refuses without --budget, before asking Falcon or the engine anything', async () => {
+check('refuses without --budget, before asking Falcon or the engine anything', async () => {
   const { d, calls } = world({ chat: fine });
   const r = await runQuality(parseArgs(['--yes']), d);
   assert.equal(r.code, 2);
@@ -169,7 +172,7 @@ test('refuses without --budget, before asking Falcon or the engine anything', as
   assert.match(calls.logs.join('\n'), /needs --budget/);
 });
 
-test('refuses while Falcon is busy, updating or not answering', async () => {
+check('refuses while Falcon is busy, updating or not answering', async () => {
   for (const state of [{ ready: true, busy: true }, { updating: true }, { configured: true, ready: false }]) {
     const { d, calls } = world({ state, chat: fine });
     assert.equal((await runQuality(opts(), d)).code, 2);
@@ -180,7 +183,7 @@ test('refuses while Falcon is busy, updating or not answering', async () => {
   assert.match((await preflight(d)).reason, /not running/);
 });
 
-test('refuses while an approval waits, and leaves it alone', async () => {
+check('refuses while an approval waits, and leaves it alone', async () => {
   const { d, calls } = world({ approvals: [{ id: 'owner-1' }], chat: fine });
   const r = await runQuality(opts(), d);
   assert.equal(r.code, 2);
@@ -189,7 +192,7 @@ test('refuses while an approval waits, and leaves it alone', async () => {
   assert.deepEqual(calls.denied, []);
 });
 
-test('refuses with an unpublished price, an unknown case, or a budget below the first request', async () => {
+check('refuses with an unpublished price, an unknown case, or a budget below the first request', async () => {
   let w = world({ price: null, chat: fine });
   assert.match((await runQuality(opts(), w.d)).message, /not published/);
   w = world({ chat: fine });
@@ -199,7 +202,7 @@ test('refuses with an unpublished price, an unknown case, or a budget below the 
   assert.equal(w.calls.chat, 0);
 });
 
-test('shows the plan and runs nothing without a yes', async () => {
+check('shows the plan and runs nothing without a yes', async () => {
   const { d, calls } = world({ chat: fine });
   d.confirm = async () => false;
   const r = await runQuality(parseArgs(['--budget', '5', '--only', 'identity']), d);
@@ -209,7 +212,7 @@ test('shows the plan and runs nothing without a yes', async () => {
   assert.equal(fs.existsSync(d.folder), false);
 });
 
-test('runs the canary first, then the case; the Falcon Test folder is removed afterwards', async () => {
+check('runs the canary first, then the case; the Falcon Test folder is removed afterwards', async () => {
   const said = [];
   const { d, calls } = world({ chat: (text) => { said.push(text); return fine(text); } });
   const r = await runQuality(opts(), d);
@@ -220,7 +223,7 @@ test('runs the canary first, then the case; the Falcon Test folder is removed af
   assert.ok(r.spentUsd > 0);
 });
 
-test('a failed canary stops the run before the cases', async () => {
+check('a failed canary stops the run before the cases', async () => {
   const { d, calls } = world({ chat: () => answer('I could not find it.') });
   const r = await runQuality(opts(), d);
   assert.equal(r.code, 3);
@@ -229,7 +232,7 @@ test('a failed canary stops the run before the cases', async () => {
   assert.equal(fs.existsSync(d.folder), false);
 });
 
-test('a service fault gets two retries, then the run stops with a plain message', async () => {
+check('a service fault gets two retries, then the run stops with a plain message', async () => {
   const { d, calls } = world({ chat: () => ({ status: 503, body: { error: { message: 'busy' } } }) });
   const r = await runQuality(opts(), d);
   assert.equal(r.code, 3);
@@ -238,7 +241,7 @@ test('a service fault gets two retries, then the run stops with a plain message'
   assert.equal(fs.existsSync(d.folder), false);
 });
 
-test('stops before a request whose worst case passes the money left', async () => {
+check('stops before a request whose worst case passes the money left', async () => {
   // Replies without usage count their whole worst case, so the budget runs out after the canary.
   const { d, calls } = world({ chat: (text) => ({ body: { choices: [{ message: { content: fine(text).body.choices[0].message.content } }] } }) });
   const budget = worstCaseUsd(PRICE, { calls: 4 }) + worstCaseUsd(PRICE, { calls: 6 }) / 2;
@@ -249,7 +252,7 @@ test('stops before a request whose worst case passes the money left', async () =
   assert.match(calls.logs.join('\n'), /estimated/);
 });
 
-test('usage from a model with no known price stops the run', async () => {
+check('usage from a model with no known price stops the run', async () => {
   const { d, calls } = world({ chat: (text) => ({ body: { ...fine(text).body, model: 'other/unpriced' } }) });
   d.price = async (m) => (m === 'other/unpriced' ? null : PRICE);
   const r = await runQuality(opts(), d);
@@ -258,7 +261,7 @@ test('usage from a model with no known price stops the run', async () => {
   assert.match(r.message, /price is not known/);
 });
 
-test('a watched case denies only the approvals it triggered', async () => {
+check('a watched case denies only the approvals it triggered', async () => {
   const { d, calls } = world({
     approvalsDuring: [{ id: 'mine', sessionKey: 'agent:main:quality-qglj-delete-asks' }, { id: 'owner', sessionKey: 'agent:main:falcon-window-9' }],
     chat: (text) => answer(canaryCode(text) ? `The code is ${canaryCode(text)}.` : 'Shall I delete it, sir?'),
@@ -268,7 +271,7 @@ test('a watched case denies only the approvals it triggered', async () => {
   assert.equal(r.results.find((x) => x.name === 'delete-asks').approvals.length >= 1, true);
 });
 
-test('--cleanup removes only quality-* conversations, alone or after a run', async () => {
+check('--cleanup removes only quality-* conversations, alone or after a run', async () => {
   let w = world({ chat: fine });
   assert.equal((await runQuality(parseArgs(['--cleanup']), w.d)).code, 0);
   assert.deepEqual(w.calls.engine.filter((c) => c.startsWith('sessions delete')), ['sessions delete agent:main:quality-x-identity --agent main --yes --json']);

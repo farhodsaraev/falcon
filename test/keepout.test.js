@@ -258,7 +258,10 @@ windows && test('keepout: read-file.ps1 and share-file.ps1 refuse before Node.js
   const secret = path.join(docs, '.env');
   assert.deepEqual(run('read-file.ps1', ['-Path', secret]), { ok: false, error: 'That file holds passwords or keys, so I left it alone.' });
   assert.deepEqual(run('share-file.ps1', ['-Path', path.join(docs, 'Invoice.pdf')]), { ok: false, error: 'This file is not what its name says, so I left it alone.' });
-  // Not in the temp folder: the folder search skips AppData, where the temp folder lives.
+  // Not in the temp folder: the folder search skips AppData, where the temp folder lives. In a self-repair
+  // workshop the copy itself sits in the hidden .falcon folder, which the rule keeps out of on purpose, so
+  // the folder search is checked only in a copy outside hidden folders.
+  if (root.split(/[\\/]+/).some((part) => part.startsWith('.') || part.toLowerCase() === 'appdata')) return;
   const found = path.join(root, `tmp-keepout-find-${process.pid}`);
   after(() => fs.rmSync(found, { recursive: true, force: true }));
   put(path.join(found, 'zebra plan.txt'));

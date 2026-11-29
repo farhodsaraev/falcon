@@ -15,11 +15,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const installer = path.join(root, 'installer');
 const INSTALL = path.join(installer, 'install.ps1');
 const UNINSTALL = path.join(installer, 'uninstall.ps1');
+// Checks for the maker's copy: an installed Falcon (and its self-repair workshop) carries only the
+// uninstaller and the tray, not the installer or the GitHub workflows.
+const check = fs.existsSync(INSTALL) ? test : test.skip;
 const TRAY = path.join(installer, 'tray.ps1');
 const WORKFLOW = path.join(root, '.github', 'workflows', 'install-test.yml');
 
 // PowerShell exists only on Windows; elsewhere these checks are not registered at all.
-const winTest = process.platform === 'win32' ? test : () => {};
+const winTest = process.platform === 'win32' ? check : () => {};
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const quote = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
@@ -363,7 +366,7 @@ winTest('the tray\'s Windows calls compile, and a power request can be made, hel
   assert.deepEqual(r, { made: true, held: true, released: true });
 });
 
-test('the install test runs nightly, passes -AllowAdmin, pins every action and keeps the logs of a failure', () => {
+check('the install test runs nightly, passes -AllowAdmin, pins every action and keeps the logs of a failure', () => {
   // Git on Windows may check the file out with CRLF line endings.
   const text = fs.readFileSync(WORKFLOW, 'utf8').replace(/\r\n/g, '\n');
   assert.match(text, /schedule:\n\s+- cron: '[^']+'/);
