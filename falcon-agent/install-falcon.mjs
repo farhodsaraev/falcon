@@ -302,6 +302,9 @@ export async function installFalcon({
       else if (/\.(ps1|mjs)$/.test(file)) scripts.push(full);
     }
   }
+  // The shared keep-out check (secret files, Falcon's and the engine's folders) sits at the root of the skills
+  // folder, where the file scripts find it as ../keepout.mjs; it is not a program of its own, so it is not pre-approved.
+  fs.copyFileSync(path.join(here, 'skills-common', 'keepout.mjs'), path.join(skillsDir, 'keepout.mjs'));
   // His add-on for the engine: keeps the engine's own name out of every message sent to the user.
   // It sits beside the workspace (not in it, so it is never mistaken for a skill).
   const addonDir = path.join(path.dirname(workspace), 'falcon-words');
@@ -468,6 +471,8 @@ export async function installFalcon({
     fs.writeFileSync(addonFile, JSON.stringify([
       { path: 'plugins.load.paths', value: [...new Set([...keptPaths, addonDir, ...ownAddons.map((a) => a.dir)])] },
       { path: 'plugins.entries.falcon-words.enabled', value: true },
+      // The gate reads where a run came from (an inter-session message, a sub-agent) before the first step.
+      { path: 'plugins.entries.falcon-words.hooks.allowConversationAccess', value: true },
       ...ownAddons.map((a) => ({ path: `plugins.entries.${a.id}.enabled`, value: true })),
     ]));
     await step(ownAddons.length ? `his own words in every message, and ${ownAddons.length} add-ons of his own` : 'his own words in every message', ['config', 'set', '--batch-file', addonFile], undefined, { optional: true });

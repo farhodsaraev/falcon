@@ -14,6 +14,13 @@ function Fail([string]$message) {
   exit 1
 }
 
+# Falcon's keep-out rule (keepout.psm1): secret files, hidden or system files, Falcon's and the engine's
+# folders and browser profiles are refused here too, before Node.js is started.
+try { Import-Module (Join-Path $PSScriptRoot "keepout.psm1") -DisableNameChecking -ErrorAction Stop } catch { Fail "Falcon's safety check for files is missing, so I did not open it." }
+$why = Get-KeepOutReason -Path $Path
+if ($why) { Fail $why }
+if (Test-Path -LiteralPath $Path -PathType Leaf) { $why = Get-TrueTypeReason -Path $Path; if ($why) { Fail $why } }
+
 $env:Path = $env:Path + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
 $node = $null
 $onPath = Get-Command node.exe -ErrorAction SilentlyContinue

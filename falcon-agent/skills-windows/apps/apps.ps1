@@ -7,9 +7,12 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File apps.ps1 -Do close -Name "Notepad"
 # Apps are found the way the Start menu lists them, so desktop and Store apps both work. Uninstallers,
 # setup and repair entries are never started.
-# Adapted from Nod src/server/computer-use.ts and src/web/lib/app-search.ts (Apache-2.0); changed: systemShortcut() rewritten in PowerShell for apps.ps1, plus Falcon's Run-box, password-box and foreground-window checks; searchApps ranking rewritten in PowerShell for Find-App, accepting only a single best match.
+# Adapted from Nod src/server/computer-use.ts, src/web/lib/app-search.ts and desktop/main/computer-helper.mjs (Apache-2.0); changed: systemShortcut() rewritten in PowerShell for apps.ps1, plus Falcon's Run-box, password-box and foreground-window checks; searchApps ranking rewritten in PowerShell for Find-App, accepting only a single best match; the Windows entries of blockedApps and viewOnlyApps moved into policy.json (with Start menu names and AppIDs added) and checked here for open, focus, type, keys, click and scroll; the windowed-program header check (windowsProgram) rewritten in PowerShell for the .exe behind an app.
+# Keep-out apps: policy.json beside this script lists apps Falcon never uses (blocked) and apps he only looks
+# at (view only: no typing, keys or clicks). Falcon's own window (its Edge process id, saved by the app in
+# ~\.falcon\window.json) is never typed or clicked into.
 param(
-  [ValidateSet("open", "focus", "running", "installed", "close", "type", "click", "keys", "scroll", "wallpaper", "check-shortcut", "check-find")][string]$Do = "open",
+  [ValidateSet("open", "focus", "running", "installed", "close", "type", "click", "keys", "scroll", "wallpaper", "check-shortcut", "check-find", "check-policy", "check-open", "check-exe", "check-falcon")][string]$Do = "open",
   [string]$Path = "",            # for -Do wallpaper: a picture file to use; without it, the next built-in picture
   [string]$Name = "",
   [string]$Text = "",
@@ -19,7 +22,8 @@ param(
   [string]$Keys = "",
   [ValidateSet("up", "down")][string]$Direction = "down",
   [int]$Amount = 3,
-  [int]$Times = 1               # for -Do keys: press the key this many times (volume steps)
+  [int]$Times = 1,              # for -Do keys: press the key this many times (volume steps)
+  [int]$ProcessId = 0           # for -Do check-falcon only: the process to test against Falcon's saved window
 )
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -45,6 +49,9 @@ public static class FalconWin {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  public static IntPtr At(int x, int y) { var p = new POINT(); p.X = x; p.Y = y; IntPtr h = WindowFromPoint(p); return h == IntPtr.Zero ? h : GetAncestor(h, 2); }
   [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] static extern uint WindowPid(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder name, int size);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder text, int size);
@@ -217,17 +224,129 @@ function Test-PasswordFocus {
   } catch { return $false }
 }
 function Test-FalconWindow([IntPtr]$h) {
-  # Falcon's own window is Edge in app mode with its profile in ~\.falcon (window, preview-window).
-  $id = [FalconWin]::PidOf($h)
+  # Falcon's own window is Edge in app mode. The app saves the Edge process id in ~\.falcon\window.json when
+  # it opens the window; the profile folder on the command line (~\.falcon\window, preview-window) and the
+  # title are the fallbacks when Edge handed the window to another process.
+  return (Test-FalconProcess ([FalconWin]::PidOf($h)) ([FalconWin]::TitleOf($h)))
+}
+function Test-FalconProcess([int]$id, [string]$title = "") {
   $p = Get-Process -Id $id -ErrorAction SilentlyContinue
   if (-not $p -or $p.ProcessName -ne "msedge") { return $false }
+  try {
+    $saved = Get-Content -LiteralPath (Join-Path $env:USERPROFILE ".falcon\window.json") -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($saved.pid -and [int]$saved.pid -eq $id) {
+      # A process id can be reused later: it counts only for a process started when the window was opened.
+      if (-not $saved.openedAt) { return $true }
+      $opened = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$saved.openedAt).LocalDateTime
+      if ([Math]::Abs(($p.StartTime - $opened).TotalMinutes) -lt 2) { return $true }
+    }
+  } catch { }
   try {
     $line = [string](Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop).CommandLine
     if ($line -like "*\.falcon\*window*") { return $true }
   } catch { }
-  return ([FalconWin]::TitleOf($h) -match '^Falcon( Workshop)?$')
+  return ($title -match '^Falcon( Workshop)?$')
 }
-function Assert-SafeTarget($win, [string]$app) {
+
+# ---- Keep-out apps (policy.json) ----
+$policy = $null
+try { $policy = Get-Content -LiteralPath (Join-Path $PSScriptRoot "policy.json") -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $policy = $null }
+function Test-PolicyMatch([string]$match, [string[]]$keys) {
+  # An entry is a lowercase piece of a name, or a /regular expression/ (case does not matter).
+  if ($match.Length -gt 2 -and $match.StartsWith("/") -and $match.EndsWith("/")) {
+    $rx = $match.Substring(1, $match.Length - 2)
+    foreach ($k in $keys) { if ($k -match $rx) { return $true } }
+    return $false
+  }
+  $needle = $match.ToLowerInvariant()
+  foreach ($k in $keys) { if ($k.Contains($needle)) { return $true } }
+  return $false
+}
+function Get-AppRule([string[]]$keys) {
+  # kind: "blocked" (never used), "view" (looked at only) or "use". Without a readable policy.json nothing is used.
+  if (-not $policy) { return @{ kind = "blocked"; why = "Falcon's list of apps to keep out of is missing or broken." } }
+  $keys = @($keys | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant().Trim() } | Select-Object -Unique)
+  foreach ($entry in @($policy.blockedApps)) { if ($entry.match -and (Test-PolicyMatch $entry.match $keys)) { return @{ kind = "blocked"; why = [string]$entry.why } } }
+  foreach ($entry in @($policy.viewOnlyApps)) { if ($entry.match -and (Test-PolicyMatch $entry.match $keys)) { return @{ kind = "view"; why = [string]$entry.why } } }
+  return @{ kind = "use"; why = "" }
+}
+function Get-NameKeys([string]$value) {
+  # A name as said, plus its program-file form: "regedit.exe" -> "regedit", "Task Manager" -> "taskmanager".
+  $v = $value.Trim()
+  return @($v, ($v -replace '\.(exe|msc|lnk)$', ''), ($v -replace '\s', ''))
+}
+function Get-WindowRule([IntPtr]$h) {
+  if ($h -eq [IntPtr]::Zero) { return @{ kind = "use"; why = "" } }
+  if (Test-FalconWindow $h) { return @{ kind = "blocked"; why = "That is Falcon's own window, and he never works in it." } }
+  $p = Get-Process -Id ([FalconWin]::PidOf($h)) -ErrorAction SilentlyContinue
+  if (-not $p) { return @{ kind = "use"; why = "" } }
+  $keys = @($p.ProcessName)
+  # Store apps (Settings, Calculator) live inside a shared host program: what counts is the window's title.
+  if ($p.ProcessName -eq "ApplicationFrameHost") { $keys += [FalconWin]::TitleOf($h) }
+  return (Get-AppRule $keys)
+}
+# Known folders that Start menu AppIDs begin with ("{1AC14E77-...}\cmd.exe" is System32\cmd.exe).
+$knownFolders = @{
+  "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}" = [Environment]::GetFolderPath("System")
+  "{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}" = [Environment]::GetFolderPath("SystemX86")
+  "{F38BF404-1D43-42F2-9305-67DE0B28FC23}" = [Environment]::GetFolderPath("Windows")
+  "{6D809377-6AF0-444B-8957-A3773F02200E}" = [Environment]::GetFolderPath("ProgramFiles")
+  "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}" = [Environment]::GetFolderPath("ProgramFilesX86")
+}
+function Resolve-AppTarget($app) {
+  # The program a Start menu entry really starts: a path in its AppID, or the target of its shortcut.
+  $id = [string]$app.AppID
+  if ($id -match '^(\{[0-9A-Fa-f-]{36}\})\\(.+)$' -and $knownFolders.ContainsKey($matches[1].ToUpper())) { return (Join-Path $knownFolders[$matches[1].ToUpper()] $matches[2]) }
+  if ($id -match '^[A-Za-z]:\\') { return $id }
+  if ($id -like "Microsoft.AutoGenerated.*") {
+    $roots = @((Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs"), (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"))
+    foreach ($root in $roots) {
+      if (-not (Test-Path -LiteralPath $root)) { continue }
+      $lnk = Get-ChildItem -LiteralPath $root -Recurse -Filter "*.lnk" -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -ieq $app.Name } | Select-Object -First 1
+      if ($lnk) {
+        try { $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk.FullName).TargetPath; if ($target) { return [Environment]::ExpandEnvironmentVariables($target) } } catch { }
+      }
+    }
+  }
+  return ""
+}
+function Test-WindowedProgram([string]$file) {
+  # Nod's header check: an .exe is a windowed program when its PE header says subsystem 2 (Windows GUI).
+  # $null: the file could not be read.
+  try {
+    $stream = [IO.File]::OpenRead($file)
+    try { $header = New-Object byte[] 1024; $read = $stream.Read($header, 0, 1024) } finally { $stream.Close() }
+  } catch { return $null }
+  if ($read -lt 0x40 -or $header[0] -ne 0x4D -or $header[1] -ne 0x5A) { return $false }
+  $pe = [BitConverter]::ToInt32($header, 0x3C)
+  if ($pe -lt 0 -or $pe + 0x5E -gt $read) { return $false }
+  if ($header[$pe] -ne 0x50 -or $header[$pe + 1] -ne 0x45 -or $header[$pe + 2] -ne 0 -or $header[$pe + 3] -ne 0) { return $false }
+  return ([BitConverter]::ToUInt16($header, $pe + 0x5C) -eq 2)
+}
+function Get-OpenRule($app) {
+  # For open, the app is judged by what it really starts, not by the launcher (explorer.exe) that starts it.
+  $id = [string]$app.AppID
+  $keys = @(Get-NameKeys $app.Name) + @($id)
+  $keys += (($id -split '[\\!]')[-1] -replace '\.(exe|msc|lnk)$', '')
+  if ($id -match '^([^_!\\]+)_[a-z0-9]+!') { $keys += $matches[1] }
+  $target = Resolve-AppTarget $app
+  if ($target) {
+    $leaf = [IO.Path]::GetFileName($target)
+    $keys += @($leaf, [IO.Path]::GetFileNameWithoutExtension($leaf))
+    if ($leaf -like "*.msc") { $keys += "mmc" }
+  }
+  $rule = Get-AppRule $keys
+  if ($rule.kind -eq "blocked") { return $rule }
+  if ($target -and $target -like "*.exe" -and (Test-Path -LiteralPath $target)) {
+    if ((Test-WindowedProgram $target) -eq $false) { return @{ kind = "blocked"; why = "$($app.Name) is not a windowed app, and Falcon never starts programs like that." } }
+  }
+  return $rule
+}
+function Assert-Allowed($rule, [string]$what, [bool]$isInput = $true) {
+  # Blocked apps are refused for everything; view-only apps only for typing, keys and clicks.
+  if ($rule.kind -eq "blocked" -or ($isInput -and $rule.kind -eq "view")) { Fail "$($rule.why) So I did not $what." }
+}
+function Assert-SafeTarget($win, [string]$app, [string]$what = "type anything") {
   $front = [FalconWin]::GetForegroundWindow()
   if ($win) {
     # A dialog of the app (its own Save box) has the same root owner or the same process, and counts.
@@ -239,6 +358,8 @@ function Assert-SafeTarget($win, [string]$app) {
   } elseif ($front -ne [IntPtr]::Zero -and (Test-FalconWindow $front)) {
     Fail "Falcon's own window is in front, so I typed nothing. Say which app to use with -Name."
   }
+  # The window that would get the keys: a keep-out app, a view-only app or Falcon's own window refuses.
+  if ($front -ne [IntPtr]::Zero) { Assert-Allowed (Get-WindowRule $front) $what }
   if ($front -ne [IntPtr]::Zero -and [FalconWin]::ClassOf($front) -eq "#32770") {
     $owner = Get-Process -Id ([FalconWin]::PidOf($front)) -ErrorAction SilentlyContinue
     if ($owner -and $owner.ProcessName -eq "explorer") { Fail "The Windows Run box is in front, so I typed nothing." }
@@ -258,6 +379,28 @@ switch ($Do) {
     $fake = @($Text -split ';' | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Name = $_; AppID = $_ } } | Where-Object { $_.Name -notmatch $unsafe })
     $hit = Find-App $Name $fake
     Say @{ ok = $true; name = $Name; app = $(if ($hit) { $hit.Name } else { $null }); similar = @(if (-not $hit) { Similar-Apps $Name $fake }) }
+  }
+  "check-policy" {
+    # For the automatic checks only: how the keep-out list treats each program or app name in -Text
+    # (separated by ;). It touches no window.
+    Say @{ ok = $true; results = @($Text -split ';' | Where-Object { $_ } | ForEach-Object { $r = Get-AppRule (Get-NameKeys $_); @{ name = $_; kind = $r.kind; why = $r.why } }) }
+  }
+  "check-open" {
+    # For the automatic checks only: what open would decide for -Name among made-up Start menu entries in
+    # -Text ("Name|AppID", separated by ;), judged by the program each really starts. It starts nothing.
+    $fake = @($Text -split ';' | Where-Object { $_ } | ForEach-Object { $part = $_ -split '\|', 2; [pscustomobject]@{ Name = $part[0]; AppID = $(if ($part.Count -gt 1) { $part[1] } else { $part[0] }) } } | Where-Object { $_.Name -notmatch $unsafe })
+    $hit = Find-App $Name $fake
+    if (-not $hit) { Say @{ ok = $true; name = $Name; app = $null } }
+    $r = Get-OpenRule $hit
+    Say @{ ok = $true; name = $Name; app = $hit.Name; target = (Resolve-AppTarget $hit); kind = $r.kind; why = $r.why }
+  }
+  "check-exe" {
+    # For the automatic checks only: whether -Path is a windowed program (Nod's header check). Runs nothing.
+    Say @{ ok = $true; path = $Path; windowed = (Test-WindowedProgram $Path) }
+  }
+  "check-falcon" {
+    # For the automatic checks only: whether -ProcessId is Falcon's own window process. Touches no window.
+    Say @{ ok = $true; processId = $ProcessId; falcon = (Test-FalconProcess $ProcessId) }
   }
   "wallpaper" {
     # Changes the desktop picture. With -Path, to that picture; without, to the next of the pictures that
@@ -289,6 +432,10 @@ switch ($Do) {
   "click" {
     if ($X -lt 0 -or $Y -lt 0) { Fail "Give the point to click as -X and -Y from the screen picture." }
     $p = To-Screen $X $Y
+    # The window under that point decides: no clicks into keep-out apps, view-only apps, File Explorer or
+    # Falcon's own window.
+    $under = [FalconWin]::At($p[0], $p[1])
+    Assert-Allowed (Get-WindowRule $under) "click there"
     [void][FalconWin]::SetCursorPos($p[0], $p[1])
     Start-Sleep -Milliseconds 80
     $down = 0x02; $up = 0x04
@@ -299,7 +446,9 @@ switch ($Do) {
     Say @{ ok = $true; clicked = @($X, $Y); button = $Button; note = "Take a new screen picture to see the result." }
   }
   "scroll" {
-    if ($X -ge 0 -and $Y -ge 0) { $p = To-Screen $X $Y; [void][FalconWin]::SetCursorPos($p[0], $p[1]) }
+    # Scrolling only looks, so it is refused only over keep-out apps and Falcon's own window.
+    if ($X -ge 0 -and $Y -ge 0) { $p = To-Screen $X $Y; Assert-Allowed (Get-WindowRule ([FalconWin]::At($p[0], $p[1]))) "scroll there" $false; [void][FalconWin]::SetCursorPos($p[0], $p[1]) }
+    else { Assert-Allowed (Get-WindowRule ([FalconWin]::GetForegroundWindow())) "scroll" $false }
     $delta = 120 * [Math]::Max(1, [Math]::Min(20, $Amount)) * $(if ($Direction -eq "up") { 1 } else { -1 })
     [FalconWin]::mouse_event(0x0800, 0, 0, $delta, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 300
@@ -318,9 +467,16 @@ switch ($Do) {
       else { Fail "I do not know the key '$k'." }
     }
     if ($null -eq $main -and $held.Count -eq 0) { Fail "Say which keys to press." }
+    # Volume and media keys go to Windows itself, not to the window in front, so they are always allowed.
+    $media = $held.Count -eq 0 -and @(0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3) -contains $main
     $win = $null
-    if ($Name) { $win = Find-Window $Name; if (-not $win) { Fail "$Name has no open window." }; Bring-Front $win; Start-Sleep -Milliseconds 300 }
-    Assert-SafeTarget $win $Name
+    if ($Name) {
+      Assert-Allowed (Get-AppRule (Get-NameKeys $Name)) "press keys in $Name"
+      $win = Find-Window $Name; if (-not $win) { Fail "$Name has no open window." }
+      Assert-Allowed (Get-WindowRule ([IntPtr]$win.MainWindowHandle)) "press keys in $Name"
+      Bring-Front $win; Start-Sleep -Milliseconds 300
+    }
+    if (-not $media) { Assert-SafeTarget $win $Name "press keys" }
     foreach ($m in $held) { [FalconWin]::keybd_event([byte]$m, 0, 0, [UIntPtr]::Zero) }
     if ($null -ne $main) {
       for ($i = 0; $i -lt [Math]::Max(1, [Math]::Min(50, $Times)); $i++) {
@@ -339,12 +495,14 @@ switch ($Do) {
     if (-not $Text) { Fail "Say what to type." }
     $win = $null
     if ($Name) {
+      Assert-Allowed (Get-AppRule (Get-NameKeys $Name)) "type in $Name"
       $win = Find-Window $Name
       if (-not $win) { Fail "$Name has no open window. Open it first." }
+      Assert-Allowed (Get-WindowRule ([IntPtr]$win.MainWindowHandle)) "type in $Name"
       Bring-Front $win
       Start-Sleep -Milliseconds 300
     }
-    Assert-SafeTarget $win $Name
+    Assert-SafeTarget $win $Name "type anything"
     $saved = $null
     try { $saved = Get-Clipboard -Raw -ErrorAction Stop } catch { $saved = $null }
     Set-Clipboard -Value $Text
@@ -364,8 +522,10 @@ switch ($Do) {
   }
   "focus" {
     if (-not $Name) { Fail "Say which app to bring to the front." }
+    Assert-Allowed (Get-AppRule (Get-NameKeys $Name)) "bring it to the front" $false
     $win = Find-Window $Name
     if (-not $win) { Fail "$Name has no open window. Open it first." }
+    Assert-Allowed (Get-WindowRule ([IntPtr]$win.MainWindowHandle)) "bring it to the front" $false
     Bring-Front $win
     Say @{ ok = $true; app = $win.app; title = $win.title }
   }
@@ -391,14 +551,17 @@ switch ($Do) {
   }
   "open" {
     if (-not $Name) { Fail "Say which app to open." }
+    Assert-Allowed (Get-AppRule (Get-NameKeys $Name)) "open it" $false
     $already = Find-Window $Name
-    if ($already) { Bring-Front $already; Say @{ ok = $true; app = $already.app; title = $already.title; alreadyOpen = $true } }
+    if ($already) { Assert-Allowed (Get-WindowRule ([IntPtr]$already.MainWindowHandle)) "open it" $false; Bring-Front $already; Say @{ ok = $true; app = $already.app; title = $already.title; alreadyOpen = $true } }
     $all = @(Installed)
     $app = Find-App $Name $all
     if (-not $app) {
       $close = @(Similar-Apps $Name $all)
       Fail ("No app called $Name is installed." + $(if ($close.Count) { " Similar: " + ($close -join ", ") + "." } else { "" }))
     }
+    # Judged by the program the entry really starts, not by explorer.exe, which starts it.
+    Assert-Allowed (Get-OpenRule $app) "open it" $false
     Start-Process explorer.exe -ArgumentList "shell:AppsFolder\$($app.AppID)"
     # Wait for its window, then bring it to the front so the next step can work in it.
     $win = $null

@@ -149,29 +149,31 @@ test('approvals arrive over the direct line, are replayed to each new window, an
     // Answered over the line with the engine's kind-agnostic method; gone from every window.
     assert.equal((await post('/api/approval', { id: 'plugin:7d1e-aaaa-bbbb', decision: 'allow-once' })).ok, true);
     assert.deepEqual(resolved.at(-1), { id: 'plugin:7d1e-aaaa-bbbb', kind: 'plugin', decision: 'allow-once' });
-    await first.until(/event: approval-done\ndata: {"id":"plugin:7d1e-aaaa-bbbb"}/);
-    await second.until(/event: approval-done\ndata: {"id":"plugin:7d1e-aaaa-bbbb"}/);
+    await first.until(/event: approval-done\ndata: {"id":"plugin:7d1e-aaaa-bbbb","outcome":"allowed"}/);
+    await second.until(/event: approval-done\ndata: {"id":"plugin:7d1e-aaaa-bbbb","outcome":"allowed"}/);
     // The command line's display id is accepted and turned back into the engine's own id.
     const display = `id64_${Buffer.from('0f3c9e2a-1111-2222').toString('base64url')}`;
     assert.equal((await post('/api/approval', { id: display, decision: 'deny' })).ok, true);
     assert.deepEqual(resolved.at(-1), { id: '0f3c9e2a-1111-2222', kind: 'exec', decision: 'deny' });
-    await first.until(/approval-done\ndata: {"id":"0f3c9e2a-1111-2222"}/);
+    await first.until(/approval-done\ndata: {"id":"0f3c9e2a-1111-2222","outcome":"denied"}/);
     assert.ok(!asked.some((a) => a.startsWith('approvals resolve')), 'the command line was not needed');
 
     // Settled elsewhere (on the phone), or its time ran out: gone too.
     handlers.requested({ id: 'abcd1234-elsewhere', request: { command: 'dir' } }, 'exec');
     handlers.resolved('abcd1234-elsewhere');
-    await first.until(/approval-done\ndata: {"id":"abcd1234-elsewhere"}/);
+    await first.until(/approval-done\ndata: {"id":"abcd1234-elsewhere","outcome":"gone"}/);
     handlers.requested({ id: 'abcd1234-short', request: { command: 'dir' }, expiresAtMs: Date.now() + 30 }, 'exec');
-    await first.until(/approval-done\ndata: {"id":"abcd1234-short"}/, 2500);
+    await first.until(/approval-done\ndata: {"id":"abcd1234-short","outcome":"expired"}/, 2500);
     // When the line reopens it says which still wait; the rest were settled meanwhile.
     handlers.requested({ id: 'abcd1234-stale', request: { command: 'dir' } }, 'exec');
     handlers.synced(new Set());
-    await first.until(/approval-done\ndata: {"id":"abcd1234-stale"}/);
+    await first.until(/approval-done\ndata: {"id":"abcd1234-stale","outcome":"gone"}/);
     const third = feed(base, s.token);
     await third.ready;
     await wait(100);
     assert.equal(third.events('approval').length, 0, 'nothing answered is replayed');
+    // ...but how the cards answered lately ended is, so a card left "working" in the history settles.
+    assert.ok(third.events('approval-done').some((d) => d.id === 'plugin:7d1e-aaaa-bbbb' && d.outcome === 'allowed'));
     third.close(); second.close();
 
     // With the line down, the engine's command line answers instead, and odd ids are refused.
@@ -199,7 +201,7 @@ test('with the line down, approvals are polled while Falcon works, and the windo
     await live.until(/abcd1234-poll/);
     assert.deepEqual(live.events('approval')[0], { id: 'abcd1234-poll', kind: 'exec', summary: 'Remove-Item notes.txt', title: '', description: '', severity: '', sessionKey: '', allowedDecisions: ['allow-once', 'deny'] });
     pending = [];                                  // answered on the phone
-    await live.until(/approval-done\ndata: {"id":"abcd1234-poll"}/);
+    await live.until(/approval-done\ndata: {"id":"abcd1234-poll","outcome":"gone"}/);
     release();
     await chat;
   } finally { live.close(); await s.close(); fs.rmSync(dir, { recursive: true, force: true }); }

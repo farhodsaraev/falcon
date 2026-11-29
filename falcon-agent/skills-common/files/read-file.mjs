@@ -11,6 +11,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+// Falcon's keep-out rule for files (keepout.mjs): beside this script in the pack, or the copy in the engine
+// add-on once installed. Without it, nothing is read.
+async function loadKeepout() {
+  for (const where of ['./keepout.mjs', '../keepout.mjs', '../../../falcon-words/keepout.js']) {
+    try { return await import(new URL(where, import.meta.url)); } catch { /* try the next place */ }
+  }
+  return null;
+}
+
 const args = process.argv.slice(2);
 const option = (name, fallback) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback; };
 const done = (result) => { process.stdout.write(`${JSON.stringify(result)}\n`); process.exit(result.ok ? 0 : 1); };
@@ -95,7 +104,13 @@ async function readDocx(file) {
 try {
   const file = option('--path');
   if (!file) done({ ok: false, error: 'Give the full path of the file with --path.' });
+  const keep = await loadKeepout();
+  if (!keep) done({ ok: false, error: "Falcon's safety check for files is missing, so I did not open it." });
+  const kept = keep.keepOut(file);
+  if (kept.blocked) done({ ok: false, error: kept.why });
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) done({ ok: false, error: `There is no file at ${file}.` });
+  const type = keep.trueType(file);
+  if (type.blocked) done({ ok: false, error: type.why });
   const max = Math.max(500, Number(option('--max', 20000)) || 20000);
   const maxPages = Math.max(1, Number(option('--pages', 30)) || 30);
   const kind = path.extname(file).slice(1).toLowerCase();

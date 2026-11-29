@@ -192,3 +192,50 @@ test('speed marks keep the last 50 results and make one plain line', () => {
   assert.equal(speed.line(), 'Last 49 answers: first step 400 ms, first words 2.0 s, shown in full 3.0 s; no slow moments in the window; main screen ready in 650 ms.');
   assert.match(speedLine([{ kind: 'answer', text: 1500, longTasks: 1 }]), /^Last 1 answer: first words 1\.5 s; 1 slow moment/);
 });
+
+test('approval card rules: the verb, who asked, how the state moves, and the honest Stop line', async () => {
+  const { approveVerb, askedFrom, fromLabel, chatOf, nextCardState, stateLabel, cardRecord, stoppedLine, uncertainNote, CARD_STATES } = await import('../ui/lib/card.js');
+  assert.deepEqual(approveVerb({ title: 'Press Enter in WhatsApp? This sends what is typed.' }), { label: 'Press Enter', danger: false, sends: true });
+  assert.deepEqual(approveVerb({ title: 'Delete old-report.docx?' }), { label: 'Delete', danger: true, sends: false });
+  assert.deepEqual(approveVerb({ title: 'Move to the Recycle Bin: notes.txt?' }), { label: 'Move to the Recycle Bin', danger: true, sends: false });
+  assert.equal(approveVerb({ title: 'Send a message to Anna?' }, true).label, 'Отправить');
+  assert.deepEqual(approveVerb({ kind: 'exec', summary: 'Remove-Item notes.txt' }), { label: 'Delete', danger: true, sends: false });
+  assert.deepEqual(approveVerb({ kind: 'exec', summary: 'whoami' }), { label: 'Allow once', danger: false, sends: false });
+  assert.equal(approveVerb({ title: 'Something new', severity: 'critical' }).danger, true);
+
+  assert.equal(askedFrom('agent:falcon:telegram:direct:1'), 'telegram');
+  assert.equal(askedFrom('agent:falcon:cron:abc'), 'job');
+  assert.equal(askedFrom('agent:falcon:falcon-window-ab12cd34'), 'window');
+  assert.equal(askedFrom('agent:falcon:falcon-window-ab12cd34', true), 'voice');
+  assert.equal(askedFrom(''), '');
+  assert.equal(fromLabel('telegram', true), 'Запрос из Telegram');
+  assert.equal(fromLabel('nonsense'), 'Asked from another conversation');
+  assert.equal(chatOf('agent:falcon:falcon-window-ab12cd34-1b4e28ba-2fa1-11d2-883f-0016d3cca427'), '1b4e28ba-2fa1-11d2-883f-0016d3cca427');
+  assert.equal(chatOf('agent:falcon:falcon-window-ab12cd34'), '');
+
+  // Pressed here, then the server's news, then what the gate saw the step do.
+  assert.equal(nextCardState('pending', { answered: 'allow-once' }), 'working');
+  assert.equal(nextCardState('pending', { answered: 'deny' }), 'declined');
+  assert.equal(nextCardState('working', { outcome: 'allowed' }), 'working');
+  assert.equal(nextCardState('working', { step: 'done' }), 'done');
+  assert.equal(nextCardState('working', { step: 'failed' }), 'not-run');
+  assert.equal(nextCardState('done', { step: 'may-have-run' }), 'uncertain');
+  assert.equal(nextCardState('pending', { outcome: 'denied' }), 'declined');
+  assert.equal(nextCardState('pending', { outcome: 'expired' }), 'expired');
+  assert.equal(nextCardState('pending', { outcome: 'gone' }), 'expired');
+  assert.equal(nextCardState('declined', { outcome: 'allowed' }), 'declined', 'a final state stays');
+  assert.equal(nextCardState('declined', { step: 'may-have-run' }), 'declined');
+  assert.equal(nextCardState('uncertain', { step: 'done' }), 'uncertain');
+  assert.equal(nextCardState('working', { answered: 'deny' }), 'working');
+  for (const s of CARD_STATES) { assert.ok(stateLabel(s)); assert.ok(stateLabel(s, { russian: true })); }
+  assert.equal(stateLabel('done', { sends: true }), 'Sent');
+  assert.equal(stateLabel('working', { live: false }), 'Allowed');
+  assert.match(uncertainNote(), /may have run without a confirmation\. I will not try it again; please check before a new try\./);
+
+  const record = cardRecord({ id: 'x1', kind: 'plugin', title: 'Send it?', sessionKey: 'agent:f:telegram:direct:1', asked: 'a'.repeat(300), afterReading: 'bbc.com' }, { at: 'T' });
+  assert.deepEqual({ ...record, asked: record.asked.length }, { id: 'x1', kind: 'plugin', title: 'Send it?', summary: '', description: '', severity: '', verb: 'Send', danger: false, sends: true, from: 'telegram', state: 'pending', russian: false, at: 'T', asked: 160, afterReading: 'bbc.com' });
+
+  assert.equal(stoppedLine({ name: 'sir' }), 'Stopped. Nothing was sent, submitted or deleted since your message, sir.');
+  assert.equal(stoppedLine({ step: 'Press Enter in WhatsApp?', name: 'sir' }), 'Stopped. One step had already started: “Press Enter in WhatsApp”. Please check it before asking again, sir.');
+  assert.match(stoppedLine({ name: 'madam', russian: true }), /^Остановился\. .*, мадам\.$/);
+});

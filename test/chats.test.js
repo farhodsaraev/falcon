@@ -115,3 +115,21 @@ test('deleting a chat also deletes only that conversation in the engine', async 
     assert.equal((await forget({ id: '../../x' })).ok, false, 'only a chat id is accepted');
   } finally { await server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('chats: an approval card is kept on its exchange with its final state, and old histories load as before', async () => {
+  const writes = [];
+  const old = [{ id: 'c1', date: '2026-11-01T00:00:00.000Z', title: 'Old', exchanges: [{ question: 'Hi', answer: 'Hello, sir.' }] }];
+  const chats = createChats({ load: async () => JSON.parse(JSON.stringify(old)), save: async (v) => { writes.push(v); } }, () => 'new');
+  await chats.load();
+  assert.equal(chats.list()[0].exchanges[0].approvals, undefined, 'an old exchange has no cards and needs none');
+  assert.equal(chats.card('nope', { id: 'a1' }), false, 'no such chat');
+  assert.equal(chats.card('c1', { id: 'a1', title: 'Send it?', state: 'pending' }), true);
+  assert.equal(chats.card('c1', { id: 'a1', state: 'working' }), true, 'the same card is updated, not added twice');
+  assert.deepEqual(chats.cardUpdate('a1', { state: 'uncertain' }), { id: 'a1', title: 'Send it?', state: 'uncertain' });
+  const writesBefore = writes.length;
+  assert.equal(chats.cardUpdate('a1').state, 'uncertain', 'reading saves nothing');
+  assert.equal(chats.cardUpdate('missing', { state: 'done' }), null);
+  await chats.flush();
+  assert.ok(writes.length >= writesBefore);
+  assert.deepEqual(writes.at(-1)[0].exchanges[0].approvals, [{ id: 'a1', title: 'Send it?', state: 'uncertain' }]);
+});

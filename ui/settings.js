@@ -20,6 +20,7 @@ export async function refreshConnections() {
   showVoiceSetting();
   $('chrome-state').textContent = state.chromeKnown ? '✓ connected' : '';
   refreshUninstall();
+  refreshGate();
   refreshUpdate();
   refreshVoiceNotes();
   falcon.about().then((a) => { $('about-version').textContent = `${a.version} (build ${a.build})`; }).catch(() => {});
@@ -216,6 +217,21 @@ $('uninstall-go').addEventListener('click', () => withButton($('uninstall-go'), 
     note('uninstall-message', `Falcon is being removed. Goodbye, ${address()}.`, 'ok');
   } catch (error) { note('uninstall-message', reachError(error), 'bad'); }
 }));
+
+// ---- Safety checks (Settings > About): the gate's kill switch, on unless the owner turns it off ----
+async function refreshGate() {
+  try { $('gate-on').checked = !(await falcon.gate()).off; } catch { /* shown as last known */ }
+}
+$('gate-on').addEventListener('change', async () => {
+  const on = $('gate-on').checked;
+  $('gate-on').disabled = true;
+  try {
+    const r = await falcon.setGate(!on);
+    if (!r.ok) { $('gate-on').checked = !on; note('gate-message', r.error || 'The switch could not be changed. Please try again.', 'bad'); }
+    else note('gate-message', on ? `Safety checks are on again, ${address()}.` : `Safety checks are off, ${address()}. I will no longer stop to ask first; please turn them back on soon.`, on ? 'ok' : 'bad');
+  } catch (error) { $('gate-on').checked = !on; note('gate-message', reachError(error), 'bad'); }
+  $('gate-on').disabled = false;
+});
 
 $('about-intro').addEventListener('click', () => showScreen('intro'));
 // Quit: stops Falcon's window and his background part. His engine keeps running for Telegram and briefings.

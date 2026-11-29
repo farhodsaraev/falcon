@@ -50,8 +50,13 @@ These attribution notices from the NOTICE file of Nod pertain to Falcon:
 Falcon files with adapted code. Each file starts with a line in this form:
 "Adapted from Nod <path> (Apache-2.0); changed: <what>".
 
+    falcon-agent/engine-addon/detectors.js
+    falcon-agent/engine-addon/guard.js
+    falcon-agent/engine-addon/keepout.js
     falcon-agent/engine-addon/redact.js
+    falcon-agent/skills-common/keepout.mjs
     falcon-agent/skills-windows/apps/apps.ps1
+    falcon-agent/skills-windows/files/keepout.psm1
     falcon-agent/skills-windows/files/trash.ps1
     installer/install.ps1
     scripts/release.mjs
@@ -60,8 +65,10 @@ Falcon files with adapted code. Each file starts with a line in this form:
     src/app/repair.js
     src/app/server.js
     src/app/updater.js
+    test/keepout.test.js
     ui/bridge.js
     ui/chats.js
+    ui/lib/card.js
     ui/lib/draft.js
     ui/lib/follow.js
     ui/lib/mic.js

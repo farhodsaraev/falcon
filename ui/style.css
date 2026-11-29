@@ -274,19 +274,38 @@ button.update-hint { margin-top: 8px; color: var(--glow); font-size: 12.5px; fle
 .hint.shortcut { margin: 8px 0 0; flex: none; opacity: 0.8; }
 kbd { font: 11px/1 Consolas, "Cascadia Mono", monospace; color: var(--text); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 2px 5px; background: var(--bg); }
 
-/* ---- Allow prompt ---- */
-.overlay {
-  position: fixed; inset: 0; display: flex; align-items: flex-end;
-  justify-content: center;
-  background: rgba(2, 5, 10, 0.72); padding: 16px;
+/* ---- The approval card, inside the chat ---- */
+.cards { display: flex; flex-direction: column; gap: 10px; width: 100%; max-width: 34em; margin: 4px auto 10px; }
+.cards:empty { display: none; }
+.approve-card {
+  text-align: left; background: var(--panel); border: 1px solid rgba(79, 216, 255, 0.55); border-radius: 12px; padding: 14px 16px;
+  box-shadow: 0 0 24px rgba(79, 216, 255, 0.12);
 }
-.card {
-  width: 100%; max-width: 368px; background: var(--panel);
-  border: 1px solid var(--warn); border-radius: 14px; padding: 18px;
-  box-shadow: 0 0 40px rgba(255, 180, 84, 0.18);
-}
-.card-title { margin: 0 0 6px; color: var(--warn); font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; }
-.card-note { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.approve-card:focus { outline: none; }
+.approve-card:focus-within { border-color: var(--glow); }
+.approve-card[data-state]:not([data-state="pending"]) { border-color: var(--line); box-shadow: none; }
+.approve-card[data-state="uncertain"] { border-color: var(--warn); }
+.approve-card.ac-new { animation: ac-glow 1.6s ease-out 2; }
+@keyframes ac-glow { 50% { box-shadow: 0 0 36px rgba(79, 216, 255, 0.4); } }
+@media (prefers-reduced-motion: reduce) { .approve-card.ac-new { animation: none; } }
+.ac-head { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.ac-chip { flex: none; color: var(--glow); font-weight: 600; }
+.approve-card[data-state="done"] .ac-chip::before { content: "✓ "; }
+.approve-card[data-state="done"] .ac-chip { color: var(--ok); }
+.approve-card[data-state="declined"] .ac-chip::before, .approve-card[data-state="not-run"] .ac-chip::before { content: "✕ "; }
+.approve-card[data-state="declined"] .ac-chip, .approve-card[data-state="expired"] .ac-chip, .approve-card[data-state="not-run"] .ac-chip { color: var(--muted); }
+.approve-card[data-state="uncertain"] .ac-chip::before { content: "! "; }
+.approve-card[data-state="uncertain"] .ac-chip { color: var(--warn); }
+.ac-title { margin: 0 0 8px; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.ac-title b { font-weight: 600; }
+.ac-note, .ac-asked, .ac-read { margin: 0 0 6px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.ac-asked, .ac-read { color: var(--muted); }
+.ac-uncertain { margin: 8px 0 0; font-size: 13px; line-height: 1.45; color: var(--warn); }
+.ac-buttons { justify-content: flex-end; margin-top: 10px; }
+.history .approve-card { box-shadow: none; }
+.safety-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); text-align: left; }
+.safety-box .check { margin-top: 0; color: var(--text); }
+.safety-box .panel-text { margin: 4px 0 0 26px; }
 .card-text {
   margin: 0; font: 13px/1.45 Consolas, "Cascadia Mono", monospace; overflow-wrap: anywhere;
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px;
@@ -396,9 +415,7 @@ kbd { font: 11px/1 Consolas, "Cascadia Mono", monospace; color: var(--text); bor
 .history .action { font-size: 11.5px; padding: 3px 8px 3px 6px; animation: none; }
 @media (prefers-reduced-motion: reduce) { .action { animation: none; } }
 
-/* ---- Approval card: plain words first, the exact command one click away ---- */
-.card-plain { margin: 0 0 10px; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
-.card-plain b { font-weight: 600; }
+/* ---- Approval card: the exact command one click away ---- */
 .card-details { margin: 0 0 4px; }
 .card-details summary { cursor: pointer; font-size: 12px; color: var(--muted); list-style-position: inside; }
 .card-details summary:hover { color: var(--text); }
@@ -674,10 +691,9 @@ body.preview { box-shadow: inset 0 0 0 2px var(--warn); }
 }
 .latest:hover { border-color: var(--glow); }
 
-/* The approval prompt: an answer that did not reach Falcon, and an add-on's own description. */
+/* The approval card: an answer that did not reach Falcon. */
 .card-message { margin: 8px 0 0; font-size: 13px; color: var(--bad); }
 .card-message:empty { display: none; }
-.card .card-note { font-size: 13px; color: var(--text); line-height: 1.45; }
 
 /* Settings > Connections: understanding voice notes on Telegram. */
 .voicenotes { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }

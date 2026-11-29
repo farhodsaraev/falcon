@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDirectLine, DirectLineUnavailable, stepText, stepSkill } from '../src/app/directline.js';
+import { createDirectLine, DirectLineUnavailable, stepText, stepSkill, actingStep, readHost, approvalOutcome, actingLine } from '../src/app/directline.js';
 import { startServer } from '../src/app/server.js';
 
 // A stand-in for the engine's end of the line. `script(method, params, engine)` answers each request;
@@ -47,7 +47,8 @@ test('direct line: waiting approvals are loaded after the greeting, pushes and s
   });
   const line = createDirectLine({ readGateway: () => ({ port: 1, token: 't' }), WebSocketImpl: FakeSocket });
   const got = [];
-  line.onApprovals({ requested: (item, kind) => got.push(['requested', item.id, kind]), resolved: (id) => got.push(['resolved', id]), synced: (ids) => got.push(['synced', [...ids].sort()]) });
+  const hows = [];
+  line.onApprovals({ requested: (item, kind) => got.push(['requested', item.id, kind]), resolved: (id, how) => { got.push(['resolved', id]); hows.push(approvalOutcome(how)); }, synced: (ids) => got.push(['synced', [...ids].sort()]) });
   assert.equal(line.approvalsLive(), false);
   await line.connect();
   await new Promise((r) => setTimeout(r, 10));
@@ -61,6 +62,7 @@ test('direct line: waiting approvals are loaded after the greeting, pushes and s
   engine.event('plugin.approval.removed', { id: 'plugin:dddd-4444' });
   engine.event('plugin.approval.resolved', { id: 'plugin:bbbb-2222', decision: 'allow-once' });
   assert.deepEqual(got.splice(0), [['requested', 'exec-cccc-3333', 'exec'], ['requested', 'plugin:dddd-4444', 'plugin'], ['resolved', 'exec-cccc-3333'], ['resolved', 'plugin:dddd-4444'], ['resolved', 'plugin:bbbb-2222']]);
+  assert.deepEqual(hows, ['denied', 'expired', 'allowed'], 'how each ended reaches the server');
   await line.resolveApproval({ id: 'plugin:bbbb-2222', kind: 'plugin', decision: 'allow-once' });
   assert.deepEqual(seen.at(-1), ['approval.resolve', { id: 'plugin:bbbb-2222', kind: 'plugin', decision: 'allow-once' }]);
   line.close();
@@ -285,4 +287,27 @@ test('a change to Falcon himself is handed to his Workshop: the request line nev
     assert.match(text, /event: workshop\ndata: {"request":"Add a dark\/light switch to the window's top bar\."}/);
     assert.match(text, /event: actions\ndata: {"items":\["Opened the Workshop"\]}/);
   } finally { await s.close(); }
+});
+
+test('honest Stop: which steps may send, submit or delete, the site read, and Falcon\'s own sentence', () => {
+  // Looking and getting ready do not count; sending, pressing Enter, deleting and anything unknown do.
+  for (const step of [{ name: 'web_search', args: { query: 'x' } }, { name: 'web_fetch', args: { url: 'https://bbc.com' } }, { name: 'read', args: { path: 'C:/a.txt' } },
+    { name: 'exec', args: { command: 'powershell -File find-files.ps1 -Name invoice' } }, { name: 'exec', args: { command: 'powershell -File apps.ps1 -Do open -App Telegram' } },
+    { name: 'exec', args: { command: 'powershell -File apps.ps1 -Do type -Text hello' } }, { name: 'browser', args: { action: 'snapshot' } }, { name: 'browser', args: {}, meta: 'https://bbc.com' },
+    { name: 'write', args: { path: 'C:/Users/a/.falcon/engine/notes.md' } }, { name: 'skill_workshop', args: { action: 'list' } }]) assert.equal(actingStep(step), false, JSON.stringify(step));
+  for (const step of [{ name: 'message', args: {} }, { name: 'exec', args: { command: 'powershell -File apps.ps1 -Do key -Keys {ENTER}' } }, { name: 'exec', args: { command: 'Remove-Item C:/a.txt' } },
+    { name: 'exec', args: {} }, { name: 'exec', args: { command: 'C:/x/workshop-skills/tidy/run.ps1' } }, { name: 'browser', args: { action: 'act' } }, { name: 'computer', args: {} },
+    { name: 'write', args: { path: 'C:/Users/a/Desktop/b.txt' } }, { name: 'cron', args: { action: 'add' } }, { name: 'skill_workshop', args: { action: 'create' } }, { name: 'some_new_tool' }]) assert.equal(actingStep(step), true, JSON.stringify(step));
+  assert.equal(readHost({ name: 'web_fetch', args: { url: 'https://www.bbc.com/news' } }), 'bbc.com');
+  assert.equal(readHost({ name: 'browser', args: {}, meta: 'open https://mail.google.com/x' }), 'mail.google.com');
+  assert.equal(readHost({ name: 'read', args: { path: 'x' } }), '');
+  assert.equal(approvalOutcome({ decision: 'allow-always' }), 'allowed');
+  assert.equal(approvalOutcome({ decision: 'deny' }), 'denied');
+  assert.equal(approvalOutcome({ removed: true }), 'expired');
+  assert.equal(approvalOutcome({}), '');
+  assert.equal(actingLine({ name: 'sir' }), 'Nothing was sent, submitted or deleted since your message, sir.');
+  assert.equal(actingLine({}), 'Nothing was sent, submitted or deleted since your message.');
+  assert.equal(actingLine({ step: 'Press Enter in WhatsApp?', name: 'madam' }), 'One step had already started: “Press Enter in WhatsApp”. Please check it before asking again, madam.');
+  assert.equal(actingLine({ name: 'sir', russian: true }), 'С момента вашего сообщения ничего не отправлено, не подтверждено и не удалено, сэр.');
+  assert.match(actingLine({ step: 'Удаляю файл', name: 'boss', russian: true }), /^Один шаг уже был начат: «Удаляю файл». .*, босс.$/);
 });

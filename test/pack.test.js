@@ -36,6 +36,7 @@ test('the pack installs into a workspace and can be re-run without duplicating i
   assert.doesNotMatch(agents, /jarvis|old section|\{\{[A-Z_]+\}\}/);
   assert.ok(agents.includes(path.join(ws, 'skills')), 'fast paths carry the real skills folder');
   assert.ok(!fs.existsSync(path.join(ws, 'BOOTSTRAP.md')));
+  assert.ok(fs.existsSync(path.join(ws, 'skills', 'keepout.mjs')), 'the file scripts find the keep-out check beside their skill folders');
   assert.match(fs.readFileSync(path.join(ws, 'SOUL.md'), 'utf8'), /Falcon/);
   // The engine reads AGENTS.md, SOUL.md, IDENTITY.md and USER.md before every answer and cuts them off above
   // 60,000 characters in total. Falcon's part, with the engine's own part (about 7,300 characters in

@@ -110,7 +110,8 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
           const p = frame.payload || {};
           try {
             if (what === 'requested') { if (p.id) approvalHandlers.requested(p, kind); }
-            else if (p.id) approvalHandlers.resolved(String(p.id));
+            // How it ended, when the engine says: the owner's answer, or gone by itself (a timeout).
+            else if (p.id) approvalHandlers.resolved(String(p.id), { decision: String(p.decision || p.resolution?.decision || ''), removed: what === 'removed' });
           } catch { /* display only */ }
           return;
         }
@@ -376,4 +377,73 @@ export function stepSkill({ name, args = {}, meta = '' }) {
     case 'image_generate': case 'video_generate': case 'music_generate': return 'pictures';
     default: return '';
   }
+}
+
+// ---- Honest Stop (Nod plan 3.6) ----
+// Steps that only look, read or get something ready. Everything else may send, submit, delete or change
+// something, and an unknown step counts as one of those: the honest default.
+const LOOKING_TOOLS = new Set(['web_search', 'web_fetch', 'read', 'memory_search', 'memory_get', 'image', 'view_image',
+  'image_generate', 'video_generate', 'music_generate', 'sessions_list', 'session_status']);
+const LOOKING_SCRIPTS = /(find-files|read-file|share-file|screenshot|scout[\w.-]*|daily|slides|make-document)\.(ps1|mjs)/i;
+const LOOKING_BROWSER = /^(open|navigate|goto|snapshot|screenshot|tabs|status|start|focus|scroll|wait|read|console|pdf)$/i;
+const LOOKING_SKILL = /^(list|status|read|read_file|view|show|get|search)$/i;
+
+/** True when a step Falcon has started may send, submit, delete or change something for the owner. */
+export function actingStep({ name, args = {}, meta = '' } = {}) {
+  if (LOOKING_TOOLS.has(name)) return false;
+  switch (name) {
+    case 'exec': {
+      const command = String(args.command || meta || '');
+      if (!command || LEARNED_STEP.test(command)) return true;               // unknown, or a program he wrote himself
+      if (/apps\.(ps1|mjs)/i.test(command)) {
+        // Opening, focusing and typing get a message ready; a key such as Enter or a click may send it.
+        if (/-Keys?\b|-Click\b|\{?enter\}?|-Do\s+["']?(press|click|key|send)/i.test(command)) return true;
+        return !/-Do\s+["']?(open|focus|type|list|windows|find|read|status)\b/i.test(command);
+      }
+      return !LOOKING_SCRIPTS.test(command) || /\b(remove-item|del|erase|rd|rmdir|rm|move-item)\b/i.test(command);
+    }
+    case 'browser': {
+      const action = String(args.action || args.kind || args.request?.kind || '');
+      if (action) return !LOOKING_BROWSER.test(action);
+      return !/https?:\/\//.test(String(args.url || args.targetUrl || meta || ''));
+    }
+    case 'write': case 'edit': case 'apply_patch':
+      return !ENGINE_FILES.test(String(args.path || args.file_path || meta || ''));
+    case 'skill_workshop': return !LOOKING_SKILL.test(String(args.action || ''));
+    case 'cron': return !/^(list|status|runs)$/i.test(String(args.action || ''));
+    default: return true;   // message, computer, gateway and any tool not known here
+  }
+}
+
+/** The site a step read, when it read one ("bbc.com"); '' otherwise. */
+export function readHost({ name, args = {}, meta = '' } = {}) {
+  if (name !== 'web_fetch' && name !== 'browser') return '';
+  const url = String(args.url || args.targetUrl || (/https?:\/\/\S+/.exec(meta) || [''])[0] || '');
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+
+/** How an approval ended, from the engine's own words: 'allowed', 'denied', 'expired' or '' (not said). */
+export function approvalOutcome({ decision = '', removed = false } = {}) {
+  if (removed) return 'expired';
+  if (/^allow/i.test(decision)) return 'allowed';
+  if (/^(deny|denied|reject)/i.test(decision)) return 'denied';
+  if (/^(expire|timeout)/i.test(decision)) return 'expired';
+  return '';
+}
+
+const RU_NAME = { sir: 'сэр', madam: 'мадам', boss: 'босс' };
+/**
+ * Falcon's own sentence after a stop, a timeout or a failure: whether anything that sends, submits or
+ * deletes had started since the owner's message. `name` may be '' when the sentence before already said it.
+ */
+export function actingLine({ step = '', name = '', russian = false } = {}) {
+  const who = russian ? (RU_NAME[String(name).toLowerCase()] || name) : name;
+  const end = who ? `, ${who}.` : '.';
+  if (!step) {
+    return russian ? `С момента вашего сообщения ничего не отправлено, не подтверждено и не удалено${end}`
+      : `Nothing was sent, submitted or deleted since your message${end}`;
+  }
+  const what = String(step).replace(/\s+/g, ' ').trim().replace(/[.?!…]+$/, '').slice(0, 90);
+  return russian ? `Один шаг уже был начат: «${what}». Пожалуйста, проверьте его, прежде чем просить снова${end}`
+    : `One step had already started: “${what}”. Please check it before asking again${end}`;
 }

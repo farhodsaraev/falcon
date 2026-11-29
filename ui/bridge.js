@@ -103,6 +103,9 @@ export const falcon = {
   updateStatus: () => call('GET', '/api/update', undefined, { timeoutMs: 2 * MINUTE }),
   update: () => call('POST', '/api/update', undefined, { timeoutMs: 0 }),
   answerApproval: (id, decision, kind) => call('POST', '/api/approval', { id, decision, kind }, { timeoutMs: MINUTE }),
+  // The safety checks' switch (Settings > About): { off }.
+  gate: () => call('GET', '/api/gate'),
+  setGate: (off) => call('POST', '/api/gate', { off }),
   profile: () => call('GET', '/api/profile'),
   saveProfile: (profile) => call('POST', '/api/profile', profile, { timeoutMs: MINUTE }),
   saveKey: (key, model) => call('POST', '/api/key', { key, model }, { timeoutMs: 0 }),
@@ -197,7 +200,7 @@ export const falcon = {
   // Sends a message and calls onDelta for each piece of the answer as it arrives. `signal` lets the
   // caller stop the request (the Stop button). An answer that ends without its closing event, while
   // nobody stopped it, was cut off: the caller is told, and keeps what had arrived.
-  async chat(text, { onDelta, onError, onActions, onScout, onDossier, onStep, onFile, onPending, onSummary, onWorkshop }, signal) {
+  async chat(text, { onDelta, onError, onActions, onScout, onDossier, onStep, onFile, onPending, onSummary, onWorkshop, onActing }, signal) {
     const address = context.address();
     const response = await fetch('/api/chat', { method: 'POST', headers, body: JSON.stringify({ text, conversation: context.chatId() }), signal });
     if (response.status === 401) { unauthorized(); return onError(UNAUTHORIZED); }
@@ -222,6 +225,7 @@ export const falcon = {
           if (event === 'workshop' && onWorkshop) onWorkshop(payload.request);
           if (event === 'step' && onStep) onStep(payload.text, payload.skill || '');
           if (event === 'summary' && onSummary) onSummary(payload);
+          if (event === 'acting' && onActing) onActing(payload.step || '');
           if (event === 'file' && onFile) onFile(payload);
           if (event === 'pending' && onPending) onPending(payload);
           if (event === 'scout' && onScout) onScout(payload);

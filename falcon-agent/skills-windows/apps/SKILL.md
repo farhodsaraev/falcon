@@ -26,3 +26,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "{{SKILL_DIR}}\apps.ps1" -Do
 - If the name is not found, the error lists similar apps; `installed` lists what is there.
 - `close` asks the app to close the normal way and never forces it. Ask the user first if it may hold unsaved work.
 - Uninstallers and setup programs are never started.
+
+## Apps Falcon keeps out of
+
+The list is in `policy.json` beside the script. A refusal says why in one plain sentence: tell the owner that sentence and do not try another way (no other command, no shortcut, no other app).
+
+- Never used, not even opened or brought forward: terminals (Command Prompt, PowerShell, Terminal), apps that run scripts, system and security tools (Registry Editor, Task Manager, Event Viewer, Services, Remote Desktop, Quick Assist, installers), the Start menu, Search and the Run box, password managers and crypto wallets, and Falcon's own window.
+- Looked at only (open, focus and screen pictures are fine; no typing, keys or clicks): web browsers, code editors, Windows Settings and File Explorer (with the desktop). For websites use the browser tool; for files use the files skill; for volume, media keys and the desktop picture use `-Do keys` and `-Do wallpaper`, which still work.
+- `open` judges what an entry really starts, so a shortcut with a harmless name that starts a terminal is refused too, and so is a program without a window.

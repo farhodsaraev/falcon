@@ -137,6 +137,7 @@
           <div class="scout-count"><b id="scout-found">0</b> findings so far</div>
         </div>
       </div>
+      <div id="cards" class="cards" aria-label="Waiting for your permission"></div>
       <div id="media" class="media" aria-label="Pictures and videos Falcon made"></div>
       <div id="actions" class="actions" aria-label="What Falcon did"></div>
       <p id="voice-note" class="hint" role="status"></p>
@@ -355,29 +356,16 @@
           </div>
           <p id="uninstall-message" class="message" role="status"></p>
         </div>
+        <div class="safety-box">
+          <label class="check"><input id="gate-on" type="checkbox" checked><span>Safety checks</span></label>
+          <p class="panel-text">Falcon asks before he sends, deletes or presses Enter for you; turn this off only if the checks block everything, and turn it back on soon.</p>
+          <p id="gate-message" class="message" role="status"></p>
+        </div>
         <p id="about-speed" class="panel-text legal"></p>
         <p class="panel-text legal">Version <span id="about-version">0.1</span>. Your keys, notes and conversations stay on this computer; requests are sent to the AI provider whose key you entered. Built on open-source components; their licences are included with the installation.</p>
       </div>
     </div>
   </section>
-
-  <!-- Approval -->
-  <div id="approval" class="overlay" hidden>
-    <div class="card" role="alertdialog" aria-labelledby="approval-title" aria-describedby="approval-plain">
-      <p id="approval-title" class="card-title">Shall I proceed?</p>
-      <p id="approval-plain" class="card-plain"></p>
-      <p id="approval-note" class="card-note" hidden></p>
-      <details class="card-details">
-        <summary>Show the exact command</summary>
-        <p id="approval-text" class="card-text"></p>
-      </details>
-      <p id="approval-message" class="card-message" role="alert"></p>
-      <div id="approval-buttons" class="row">
-        <button id="deny" type="button" class="ghost">Don't allow</button>
-        <button id="allow" type="button" class="primary">Allow once</button>
-      </div>
-    </div>
-  </div>
 
   <!-- For screen readers: steps and the final answer (quietly), failures (at once). Not shown. -->
   <p id="live-status" class="sr-only" role="status"></p>

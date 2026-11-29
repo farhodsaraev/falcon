@@ -10,7 +10,7 @@ import { setupLog, setMessage, checkChatgpt, enterFalcon } from './setup.js';
 import { refreshAbilities, refreshSlowAbilities, refreshLearnedCount, showLearnedCount, showRepairState, showToday, setWide } from './steps.js';
 import { showMedia } from './media.js';
 import { renderChats } from './chatlist.js';
-import { addApproval, removeApproval } from './cards.js';
+import { addApproval, removeApproval, cardWaiting } from './cards.js';
 import { refreshVoice, canListen } from './voiceui.js';
 import { speed, archiveExchange, restoreDraft, growBox } from './talk.js';
 import { applyPreviews } from './preview.js';
@@ -26,7 +26,7 @@ export function showScreen(name) {
   $('more').hidden = name !== 'main';
   document.body.classList.toggle('on-main', name === 'main');
   for (const side of document.querySelectorAll('.side')) side.hidden = name !== 'main';
-  if (name === 'main') { growBox(); if ($('approval').hidden) $('ask-text').focus(); refreshVoice(); refreshMainScreen(); showShortcut(); refreshMind(); }
+  if (name === 'main') { growBox(); if (!cardWaiting()) $('ask-text').focus(); refreshVoice(); refreshMainScreen(); showShortcut(); refreshMind(); }
   if (name !== 'main' && voiceOn()) state.voice.stop();
   if (name === 'connections') refreshConnections();
 }
@@ -91,7 +91,7 @@ falcon.listen({
   summon: summoned,
   update: (progress) => { const line = progress.text || progress.detail; if (line) note('update-message', line, 'working'); },
   approval: addApproval,
-  'approval-done': (done) => removeApproval(done?.id),
+  'approval-done': (done) => removeApproval(done),
   cache: applyCache,
   media: showMedia,
   // A program in something he learned waits for the user's yes (Settings > Learned).

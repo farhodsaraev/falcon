@@ -5,6 +5,7 @@ import { actionCards, dossierButton, fileButtons, mediaFigure } from './media.js
 import { stepsReset } from './steps.js';
 import { follow } from './scroll.js';
 import { saveDraftNow, restoreDraft, forgetDraft } from './talk.js';
+import { savedCards, looseCards } from './cards.js';
 
 // Days between a chat's date and today, by the calendar (0 = today).
 function daysAgo(iso) {
@@ -76,13 +77,14 @@ export function renderChats() {
 }
 export function showChat() {
   $('history').replaceChildren(); $('said').textContent = ''; $('reply').textContent = greeting();
-  $('reply').classList.remove('bad', 'waiting'); $('actions').replaceChildren(); $('media').replaceChildren(); stepsReset();
+  $('reply').classList.remove('bad', 'waiting'); $('actions').replaceChildren(); $('media').replaceChildren(); $('cards').replaceChildren(); stepsReset();
   const exchanges = chats.current()?.exchanges || [];
   for (const exchange of exchanges) {
     for (const [cls, text] of [['said', exchange.question], ['reply', exchange.answer]]) {
       const line = document.createElement('p'); line.className = cls; line.textContent = text; $('history').append(line);
     }
     if (exchange.media?.length) { const media = document.createElement('div'); media.className = 'media'; media.append(...exchange.media.map(mediaFigure)); if (exchange.mediaText) { const caption = document.createElement('p'); caption.textContent = exchange.mediaText; media.append(caption); } $('history').append(media); }
+    if (Array.isArray(exchange.approvals) && exchange.approvals.length) { const kept = document.createElement('div'); kept.className = 'cards'; kept.append(...savedCards(exchange.approvals)); $('history').append(kept); }
     const cards = document.createElement('div'); cards.className = 'actions';
     if (exchange.cards?.length) cards.append(...actionCards(exchange.cards));
     if (exchange.dossier) cards.append(dossierButton(exchange.dossier));
@@ -90,6 +92,7 @@ export function showChat() {
     if (cards.childElementCount) $('history').append(cards);
   }
   if (exchanges.length) $('reply').textContent = '';
+  $('cards').append(...looseCards());
   $('examples').hidden = exchanges.length > 0; renderChats();
   restoreDraft();
   follow.force();

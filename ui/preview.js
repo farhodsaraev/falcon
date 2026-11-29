@@ -1,7 +1,8 @@
 // Design checks only: "?screen=", "?waited=", "?preview=", "?orb=" and "?tab=" in the address show a
 // screen or a state without doing anything, so the look can be checked.
 import { $, state, note, setOrb } from './state.js';
-import { addApproval } from './cards.js';
+import { addApproval, cardElement } from './cards.js';
+import { cardRecord, CARD_STATES } from './lib/card.js';
 import { showTab, showMind } from './settings.js';
 import { setupKey, panelKey } from './setup.js';
 import { voiceNote } from './voiceui.js';
@@ -13,6 +14,16 @@ export function applyPreviews(query) {
   const preview = query.get('preview');
   if (preview === 'allow') {
     addApproval({ id: 'preview', kind: 'exec', summary: 'powershell -Command "Remove-Item C:\\Users\\you\\Desktop\\old-report.docx"' });
+  }
+  if (preview === 'allow-send') {
+    addApproval({ id: 'preview-send', kind: 'plugin', title: 'Press Enter in WhatsApp? This sends what is typed.', sessionKey: 'agent:falcon:falcon-window-ab12cd34', asked: 'Tell Anna in WhatsApp that I will be ten minutes late', afterReading: 'bbc.com', allowedDecisions: ['allow-once', 'deny'] });
+  }
+  // Every state of the card at once, in English and in Russian.
+  if (preview === 'cards') {
+    const sample = { id: 'p', kind: 'plugin', title: 'Delete old-report.docx?', sessionKey: 'agent:falcon:telegram:direct:1', asked: 'Clear the old reports off my desktop', afterReading: 'mail.google.com' };
+    for (const russian of [false, true]) for (const s of CARD_STATES.filter((x) => x !== 'pending')) {
+      $('cards').append(cardElement({ ...cardRecord({ ...sample, id: `p-${s}-${russian}` }, { russian }), state: s }, null));
+    }
   }
   if (preview === 'allow-plugin') {
     addApproval({ id: 'preview-plugin', kind: 'plugin', title: 'Send a message in Telegram', description: 'The Telegram add-on wants to send “See you at six” to Anna.', allowedDecisions: ['allow-once', 'allow-always', 'deny'] });

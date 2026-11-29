@@ -19,7 +19,7 @@ import { lastJson as engineJson, listAddons } from './addons.js';
 import { listPatches, patchState, syncPatches } from './enginepatch.js';
 import { createVoiceKeyStore } from './voicekey.js';
 import { fastLane } from './fastlane.js';
-import { createDirectLine, stepText, stepSkill } from './directline.js';
+import { createDirectLine, stepText, stepSkill, actingStep, readHost, approvalOutcome, actingLine } from './directline.js';
 import { createRedactor, errorDetails, secretTextSpans } from './redact.js';
 import { latestRelease } from './updater.js';
 import { engineError, failureDetails, failureKind, failureMessage } from './failures.js';
@@ -776,30 +776,136 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       allowedDecisions: FALCON_DECISIONS.filter((d) => offered.includes(d)),
     };
   }
+  // ---- Requests under way, and whether one has acted yet (Nod plan 3.6) ----
+  // Each window request is kept while it runs: the owner's words (shown on its approval cards), the last
+  // site it read, and the "acting" flag. The flag is set by a step that may send, submit or delete (seen
+  // on the direct line or in the gate's outcome log) and by an allowed approval. Stop, timeout and
+  // failure messages read it, so the owner knows whether anything needs checking.
+  const activeRequests = new Map();   // the window's conversation key -> { text, host, acting, step, started, send }
+  const sameSession = (full, key) => Boolean(full && key) && (full === key || String(full).endsWith(`:${key}`));
+  const requestFor = (sessionKey) => { for (const [key, request] of activeRequests) if (sameSession(sessionKey, key)) return request; return null; };
+  function markActing(request, step) {
+    if (!request) return;
+    const name = shortText(step || 'A step', 90);
+    if (request.acting && request.step === name) return;
+    request.acting = true;
+    request.step = name;
+    request.send('acting', { step: name });
+  }
+
+  // The gate's outcome log: one line per committing step, { at, toolCallId, runId, sessionKey, title,
+  // class, state }, state one of running, done, failed, unknown or may-have-run. Only its end is read.
+  const falconDir = () => path.dirname(api.profileFile());
+  async function readActivity(bytes = 65536) {
+    let handle;
+    try {
+      handle = await fs.promises.open(path.join(falconDir(), 'activity.jsonl'), 'r');
+      const { size } = await handle.stat();
+      const start = Math.max(0, size - bytes);
+      const buffer = Buffer.alloc(size - start);
+      await handle.read(buffer, 0, buffer.length, start);
+      const lines = buffer.toString('utf8').split(/\r?\n/);
+      if (start > 0) lines.shift();   // the first line may be cut
+      const out = [];
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const item = JSON.parse(line);
+          if (!item || typeof item !== 'object') continue;
+          const at = typeof item.at === 'number' ? item.at : Date.parse(item.at);
+          out.push({ ...item, at: Number.isFinite(at) ? at : 0 });
+        } catch { /* a line being written */ }
+      }
+      return out;
+    } catch { return []; } finally { await handle?.close().catch(() => {}); }
+  }
+
+  // Approval cards answered lately: how each ended, and what its step did afterwards, for the window
+  // (and for a window that reconnects). Kept for 30 minutes.
+  const CARD_KEEP_MS = 30 * 60000;
+  const settledCards = new Map();   // id -> { sessionKey, title, toolCallId, at, outcome, step, label }
+  const cardNews = (id, card) => ({ id, ...(card.outcome ? { outcome: card.outcome } : {}), ...(card.step ? { step: card.step } : {}) });
+  let activityTimer = null;
+  let activityBusy = false;
+  function watchActivity() {
+    if (activityTimer) return;
+    activityTimer = setInterval(async () => {
+      const now = Date.now();
+      for (const [id, card] of settledCards) if (now - card.at > CARD_KEEP_MS) settledCards.delete(id);
+      const watching = [...settledCards.values()].some((card) => card.outcome === 'allowed' && !['failed', 'may-have-run'].includes(card.step));
+      if (!activeRequests.size && !watching) { clearInterval(activityTimer); activityTimer = null; return; }
+      if (activityBusy) return;
+      activityBusy = true;
+      try { checkActivity(await readActivity()); } finally { activityBusy = false; }
+    }, engine.activityMs ?? 1000);
+    activityTimer.unref?.();
+  }
+  function checkActivity(lines) {
+    // A committing step in a request under way sets its flag.
+    for (const line of lines) {
+      if (line.class && line.class !== 'commit') continue;
+      const request = requestFor(String(line.sessionKey || ''));
+      if (request && line.at >= request.started - 1000) markActing(request, String(line.title || ''));
+    }
+    // An allowed card follows its step: done, failed (not run) or may have run.
+    for (const [id, card] of settledCards) {
+      if (card.outcome !== 'allowed') continue;
+      const mine = lines.filter((line) => (card.toolCallId && line.toolCallId === card.toolCallId)
+        || (!card.toolCallId && card.title && line.title === card.title && line.at >= card.created - 5000
+          && (!card.sessionKey || !line.sessionKey || String(line.sessionKey).split(':').pop() === card.sessionKey.split(':').pop())));
+      const last = mine.at(-1);
+      const step = last && ['done', 'failed', 'may-have-run'].includes(last.state) ? last.state : '';
+      if (step && step !== card.step) { card.step = step; broadcast('approval-done', cardNews(id, card)); }
+    }
+  }
+
   function addApproval(item, kind) {
     const id = String(item?.id || '');
     if (!id || pendingApprovals.has(id)) return;
-    const entry = { view: approvalView(item, kind), timer: null };
+    const view = approvalView(item, kind);
+    // Asked in a window request: the owner's own words, and the site read just before, when known.
+    const request = requestFor(view.sessionKey);
+    if (request) {
+      view.asked = shortText(request.text, 160);
+      if (request.host) view.afterReading = request.host;
+    }
+    const raw = item.request && typeof item.request === 'object' ? item.request : {};
+    const entry = { view, timer: null, toolCallId: String(raw.toolCallId || item.toolCallId || ''), created: Date.now() };
     const left = Number(item.expiresAtMs) - Date.now();
     if (Number.isFinite(left)) {
       if (left <= 0) return;
       // Gone by itself once its time is up, even if the news of that never arrives.
-      entry.timer = setTimeout(() => dropApproval(id), Math.min(left + 1000, 2 ** 31 - 1));
+      entry.timer = setTimeout(() => dropApproval(id, 'expired'), Math.min(left + 1000, 2 ** 31 - 1));
       entry.timer.unref?.();
     }
     pendingApprovals.set(id, entry);
     broadcast('approval', entry.view);
   }
-  function dropApproval(id) {
+  // `outcome`: 'allowed', 'denied', 'expired' or 'gone' (settled elsewhere, how is not known), when known.
+  // An outcome learnt after the card closed (the owner's own answer arriving after the engine's news) is
+  // sent as well.
+  function dropApproval(id, outcome = '') {
     const entry = pendingApprovals.get(id);
-    if (!entry) return;
+    if (!entry) {
+      const card = settledCards.get(id);
+      if (card && outcome && (!card.outcome || card.outcome === 'gone')) {
+        card.outcome = outcome;
+        if (outcome === 'allowed') { markActing(requestFor(card.sessionKey), card.label); watchActivity(); }
+        broadcast('approval-done', cardNews(id, card));
+      }
+      return;
+    }
     clearTimeout(entry.timer);
     pendingApprovals.delete(id);
-    broadcast('approval-done', { id });
+    const card = { sessionKey: entry.view.sessionKey, title: entry.view.title, toolCallId: entry.toolCallId, created: entry.created, at: Date.now(),
+      outcome, step: '', label: entry.view.title || entry.view.summary };
+    settledCards.set(id, card);
+    if (outcome === 'allowed') { markActing(requestFor(card.sessionKey), card.label); watchActivity(); }
+    broadcast('approval-done', cardNews(id, card));
   }
   // The line tells Falcon which approvals still wait whenever it (re)opens: the rest were settled meanwhile.
-  const keepOnlyApprovals = (ids) => { for (const id of [...pendingApprovals.keys()]) if (!ids.has(id)) dropApproval(id); };
-  api.directLine?.onApprovals?.({ requested: addApproval, resolved: dropApproval, synced: keepOnlyApprovals });
+  const keepOnlyApprovals = (ids) => { for (const id of [...pendingApprovals.keys()]) if (!ids.has(id)) dropApproval(id, 'gone'); };
+  api.directLine?.onApprovals?.({ requested: addApproval, resolved: (id, how) => dropApproval(id, approvalOutcome(how || {}) || 'gone'), synced: keepOnlyApprovals });
   const approvalsPushed = () => Boolean(api.directLine?.approvalsLive?.());
   // While a window is open the line stays open, so approvals from Telegram and scheduled jobs reach it too.
   let approvalLine = null;
@@ -1099,6 +1205,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
     const asked = Date.now();
     let failedBecause = () => '';
+    const speaksRussian = /[а-яё]/i.test(text);
+    let request = null;          // this request while it runs: its words, the site it read, whether it acted
     // The fast lane: a few very common requests are done at once, without the AI.
     try {
       chatsInFlight++;
@@ -1178,14 +1286,21 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       // coming from the owner. (Sent over the direct line, he was refused screen control: "this turn was
       // not started by the owner".) The direct line watches the same conversation, so each step he starts
       // shows in the window, and it carries Stop to the engine.
-      const russian = /[а-яё]/i.test(text);
+      const russian = speaksRussian;
       let stepsTaken = 0;
       const sessionKey = windowSession(conversation);
       followConversation(sessionKey);
+      request = { key: sessionKey, text, host: '', acting: false, step: '', started: Date.now(), send };
+      activeRequests.set(sessionKey, request);
+      watchActivity();
       const holding = new Set();   // one place held per kind of thing in a request, though each start is announced twice
       unwatch = api.directLine?.watch(sessionKey, (step) => {
         stepsTaken++;
-        send('step', { text: ownWords(stepText(step, russian)), skill: stepSkill(step) });
+        const line = ownWords(stepText(step, russian));
+        send('step', { text: line, skill: stepSkill(step) });
+        const host = readHost(step);
+        if (host) request.host = host;
+        if (actingStep(step)) markActing(request, line);
         // He has started a picture, a video or music: tell the window to hold a place for it.
         const kind = MAKERS[step.name];
         const asking = step.args?.action || (/^action (\w+)/i.exec(step.meta || '') || [])[1] || '';
@@ -1282,9 +1397,18 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       lastLearned = learnedNow;
       broadcast('learned', learnedNow);
     } catch (problem) {
-      send('error', { text: problem?.say || (tooLong ? `That took too long, ${callMeNow()}, so I stopped. Please ask again, perhaps in smaller steps.`
-        : failedBecause(problem) || `I have lost my connection, ${callMeNow()}. Please try again in a moment.`), details: problem?.failure ? failureDetails(problem.failure, (t) => redactor.text(t)) : '' });
+      // Whether anything that sends, submits or deletes had started: the gate's log is read once more first.
+      if (request && !res.destroyed) { try { checkActivity(await readActivity()); } catch { /* the flag as it is */ } }
+      const step = request?.acting ? request.step || 'A step' : '';
+      const russian = speaksRussian;
+      const name = callMeNow();
+      const timedOut = step
+        ? `${russian ? 'Это заняло слишком много времени, поэтому я остановился.' : 'That took too long, so I stopped.'} ${actingLine({ step, name, russian })}`
+        : `${russian ? 'Это заняло слишком много времени, поэтому я остановился.' : 'That took too long, so I stopped.'} ${actingLine({ name, russian })} ${russian ? 'Попросите ещё раз, возможно, по частям.' : 'Please ask again, perhaps in smaller steps.'}`;
+      const said = problem?.say || failedBecause(problem) || `I have lost my connection, ${name}. Please try again in a moment.`;
+      send('error', { text: tooLong ? timedOut : `${said} ${actingLine({ step, russian: /[а-яё]/i.test(said) })}`, details: problem?.failure ? failureDetails(problem.failure, (t) => redactor.text(t)) : '' });
     } finally {
+      if (request && activeRequests.get(request.key) === request) activeRequests.delete(request.key);
       unwatch();
       clearTimeout(limit);
       clearInterval(scoutTimer);
@@ -2217,8 +2341,23 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       }
       if (!ok) ok = (await api.runEngine(['approvals', 'resolve', id, body.decision, '--json'], { timeoutMs: 30000 })).code === 0;
       // Answered (by this window, or first by someone else): gone from every open window.
-      if (ok) { dropApproval(raw); dropApproval(id); }
+      if (ok) { const outcome = body.decision === 'deny' ? 'denied' : 'allowed'; dropApproval(raw, outcome); if (id !== raw) dropApproval(id, outcome); }
       return { ok };
+    },
+    // The gate's kill switch (Settings > About > Safety checks): only this window, with its key, can set it.
+    // It is a file the gate reads, so it works even when the gate itself has a fault.
+    'GET /api/gate': async () => {
+      try { return { off: JSON.parse(fs.readFileSync(path.join(falconDir(), 'gate-off.json'), 'utf8'))?.off === true }; } catch { return { off: false }; }
+    },
+    'POST /api/gate': async (body) => {
+      if (typeof body.off !== 'boolean') return { ok: false };
+      try {
+        fs.mkdirSync(falconDir(), { recursive: true });
+        const file = path.join(falconDir(), 'gate-off.json');
+        fs.writeFileSync(`${file}.tmp`, JSON.stringify({ off: body.off, at: new Date().toISOString(), by: 'window' }));
+        fs.renameSync(`${file}.tmp`, file);
+        return { ok: true, off: body.off };
+      } catch { return { ok: false }; }
     },
   };
 
@@ -2280,6 +2419,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         if (waiting) res.write(`event: notice\ndata: ${JSON.stringify({ text: waiting })}\n\n`);
         // A window that (re)connects catches up at once: every approval still waiting, and the kept panel state.
         for (const { view } of pendingApprovals.values()) res.write(`event: approval\ndata: ${JSON.stringify(view)}\n\n`);
+        // ...and how the cards answered lately ended, so a card left "working" in the history settles.
+        for (const [id, card] of settledCards) if (Date.now() - card.at <= CARD_KEEP_MS) res.write(`event: approval-done\ndata: ${JSON.stringify(cardNews(id, card))}\n\n`);
         for (const item of cachedValues()) res.write(`event: cache\ndata: ${JSON.stringify(item)}\n\n`);
         keepApprovalLine();
         windowSeen = true;

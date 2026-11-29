@@ -191,3 +191,25 @@ test('an existing file is never overwritten, and bad input gets a plain answer',
   assert.equal(reply.ok, false);
   assert.match(reply.error, /not valid JSON/);
 });
+
+test('made documents pass the true-type check, and a program dressed as one does not', async () => {
+  const { trueType } = await import('../falcon-agent/skills-common/keepout.mjs');
+  for (const spec of [
+    { type: 'docx', title: 'Type check', blocks: [{ paragraph: 'one' }] },
+    { type: 'xlsx', title: 'Type check', sheets: [{ name: 'A', rows: [[1]] }] },
+    { type: 'pptx', title: 'Type check', slides: [{ title: 'One' }] },
+  ]) {
+    const result = make(spec);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepEqual(trueType(result.path), { blocked: false, why: '' }, result.path);
+  }
+  const disguised = path.join(out, 'Report.docx');
+  const program = Buffer.alloc(256);
+  program.write('MZ', 0, 'latin1');
+  program.writeUInt32LE(0x80, 0x3c);
+  program.write('PE', 0x80, 'latin1');
+  fs.writeFileSync(disguised, program);
+  let read;
+  try { read = JSON.parse(execFileSync(process.execPath, [reader, '--path', disguised], { encoding: 'utf8' })); } catch (err) { read = JSON.parse(err.stdout); }
+  assert.deepEqual(read, { ok: false, error: 'This file is not what its name says, so I left it alone.' });
+});

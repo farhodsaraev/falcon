@@ -37,6 +37,25 @@ export function createChats(storage, makeId = () => crypto.randomUUID(), report 
     },
     answer: (text, extra = {}) => { const exchange = chats.find((c) => c.id === active)?.exchanges.at(-1); if (exchange) { Object.assign(exchange, { answer: text }, extra); save(); } },
     media: (chatId, index, items, text) => { const exchange = chats.find((c) => c.id === chatId)?.exchanges[index]; if (exchange) { exchange.media = [...(exchange.media || []), ...items]; if (text) exchange.mediaText = text; save(); } },
+    // An approval card, kept on the latest exchange of its chat with its final state (older histories have
+    // none, and load as before). Returns false when that chat has nothing asked in it yet.
+    card: (chatId, record) => {
+      const exchange = chats.find((c) => c.id === chatId)?.exchanges.at(-1);
+      if (!exchange || !record?.id) return false;
+      const list = Array.isArray(exchange.approvals) ? exchange.approvals : (exchange.approvals = []);
+      const at = list.findIndex((r) => r.id === record.id);
+      if (at >= 0) list[at] = { ...list[at], ...record }; else list.push({ ...record });
+      save();
+      return true;
+    },
+    // A card's later news (answered, expired, may have run), wherever it is kept; `patch` left out only reads it.
+    cardUpdate: (id, patch) => {
+      for (const chat of chats) for (const exchange of chat.exchanges || []) {
+        const record = Array.isArray(exchange.approvals) && exchange.approvals.find((r) => r.id === id);
+        if (record) { if (patch) { Object.assign(record, patch); save(); } return { ...record }; }
+      }
+      return null;
+    },
     // Resolves once the last write has finished.
     flush: () => running || Promise.resolve(),
   };

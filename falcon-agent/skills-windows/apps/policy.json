@@ -1,0 +1,51 @@
+{
+  "messagingApps": ["telegram", "whatsapp", "slack", "teams", "outlook", "mail"],
+  "blockedApps": [
+    {
+      "match": "/^(falcon|falcon workshop)$/",
+      "why": "That is Falcon's own window, and he never works in it."
+    },
+    {
+      "match": "/^(wt|windowsterminal|microsoft\\.windowsterminal.*|terminal|windows terminal|cmd|command prompt|git cmd|node\\.js command prompt|powershell(_ise)?|windows powershell.*|pwsh|powershell 7.*|conhost|openconsole|wsl|microsoft\\.wsl|bash|git-bash|git bash|mintty|alacritty|wezterm|wezterm-gui|kitty|tabby|hyper|warp)$/",
+      "why": "Falcon keeps out of terminals, because they can run any command on this PC."
+    },
+    {
+      "match": "/^(wscript|cscript|mshta|rundll32|regsvr32|python[w0-9.]*|py|pyw|idle.*|node|docker desktop|docker\\.dockerforwindows.*|microsoft\\.powerautomatedesktop.*|power automate.*)$/",
+      "why": "Falcon keeps out of apps that run scripts or commands."
+    },
+    {
+      "match": "/^(mmc|regedit|regedt32|registry editor|taskmgr|task manager|gpedit|msconfig|system configuration|secpol|lusrmgr|compmgmt|computer management|services|eventvwr|event viewer|devmgmt|device manager|diskmgmt|disk management|taskschd|task scheduler|consent|credentialuibroker|logonui|lockapp|sechealthui|microsoft\\.sechealthui.*|windows security|securityhealthsystray|quickassist|microsoftcorporationii\\.quickassist.*|quick assist|msra|mstsc|microsoft\\.windows\\.remotedesktop|remote desktop connection|logoff|tsdiscon|shutdown|schtasks|certutil|reg|sc|net1?|wmic|msiexec|systemreset|rstrui|credwiz|systemproperties.*|msdt|resmon|resource monitor|perfmon|performance monitor|netplwiz|useraccountcontrolsettings|rekeywiz|sysdm|microsoft\\.windows\\.administrativetools|windows tools)$/",
+      "why": "Falcon keeps out of system and security tools, because they can change how this PC works or who can use it."
+    },
+    {
+      "match": "/^(searchhost|searchapp|searchui|startmenuexperiencehost|shellexperiencehost|microsoft\\.windows\\.shell\\.rundialog|run)$/",
+      "why": "Falcon keeps out of the Start menu, Search and the Run box, because they can start any program."
+    },
+    {
+      "match": "/1password|onepassword|bitwarden|dashlane|lastpass|keepass|nordpass|enpass|proton\\.pass|proton pass|keeper|roboform|passwordsafe|password safe/",
+      "why": "Falcon keeps out of password managers, so he never sees the owner's passwords."
+    },
+    {
+      "match": "/ledger\\.live|ledger live|exodus|electrum|trezor|metamask|phantom|wallet/",
+      "why": "Falcon keeps out of crypto wallets, so he never touches the owner's money."
+    }
+  ],
+  "viewOnlyApps": [
+    {
+      "match": "/^(chrome|google chrome|msedge|microsoft edge|firefox(-esr)?|mozilla firefox|brave(-browser)?|brave|opera|opera gx.*|vivaldi|arc|librewolf|zen|chromium|iexplore)$/",
+      "why": "Falcon only looks at web browsers; for websites he uses his own browser."
+    },
+    {
+      "match": "/^(code(-insiders)?|microsoft\\.visualstudiocode.*|visual studio code.*|cursor|windsurf|zed|devenv|visual studio.*|idea64|pycharm64|webstorm64|rider64|antigravity|electron\\.app\\.antigravity|kiro)$/",
+      "why": "Falcon only looks at code editors, because they can run commands."
+    },
+    {
+      "match": "/^(systemsettings|settings|windows\\.immersivecontrolpanel|control|control panel|microsoft\\.windows\\.controlpanel)$/",
+      "why": "Falcon only looks at Windows Settings; he changes the volume, the desktop picture and similar things with his own quick shortcuts."
+    },
+    {
+      "match": "/^(explorer|file explorer|microsoft\\.windows\\.explorer)$/",
+      "why": "Falcon does not click or type in File Explorer or on the desktop; he finds, reads and opens files with his files skill."
+    }
+  ]
+}

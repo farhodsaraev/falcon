@@ -1,5 +1,6 @@
 # Finds files by words in the name through the Windows search index (fast).
-# Prints one line of JSON, newest files first.
+# Prints one line of JSON, newest files first. Files Falcon keeps out of (secret names, hidden or system
+# files, Falcon's and the engine's folders, browser profiles: see keepout.psm1) are left out without a word.
 param(
   [string]$Query = "",
   [string]$Ext = "",
@@ -9,6 +10,10 @@ param(
   [int]$Max = 8
 )
 $ErrorActionPreference = "Stop"
+try { Import-Module (Join-Path $PSScriptRoot "keepout.psm1") -DisableNameChecking -ErrorAction Stop } catch {
+  @{ ok = $false; error = "Falcon's safety check for files is missing, so I did not search." } | ConvertTo-Json -Compress
+  exit 1
+}
 if ($Known) {
   $special = @{ pictures = "MyPictures"; desktop = "Desktop"; documents = "MyDocuments"; music = "MyMusic"; videos = "MyVideos" }
   $Folders = (@($Known -split '[,; ]+' | Where-Object { $_ } | ForEach-Object {
@@ -31,7 +36,8 @@ try {
   }
   $scopes = $Folders -split ';' | Where-Object { $_ } | ForEach-Object { "SCOPE='file:$(Esc ($_ -replace '\\','/'))'" }
   $where += "(" + ($scopes -join " OR ") + ")"
-  $sql = "SELECT TOP $Max System.ItemPathDisplay, System.DateModified, System.Size FROM SYSTEMINDEX WHERE " +
+  # Ask for more than needed, as files Falcon keeps out of are dropped afterwards.
+  $sql = "SELECT TOP $($Max * 3) System.ItemPathDisplay, System.DateModified, System.Size FROM SYSTEMINDEX WHERE " +
          ($where -join " AND ") + " ORDER BY System.DateModified DESC"
   $files = @()
   try {
@@ -47,6 +53,7 @@ try {
       $rs.MoveNext()
     }
     $c.Close()
+    $files = @($files | Where-Object { -not (Get-KeepOutReason -Path $_.path) } | Select-Object -First $Max)
   } catch { $files = @() }   # Windows Search is switched off on some PCs: the folder search below covers it
   $source = "index"
   if ($files.Count -eq 0) {
@@ -62,7 +69,8 @@ try {
           $name = $_.Name
           $_.FullName -notmatch '\\(node_modules|\.git|AppData)\\' -and $name -notlike '~$*' -and
           ($extList.Count -eq 0 -or $extList -contains $_.Extension.ToLower()) -and
-          -not ($words | Where-Object { $name -notlike "*$_*" })
+          -not ($words | Where-Object { $name -notlike "*$_*" }) -and
+          -not (Get-KeepOutReason -Path $_.FullName)
         }
     }
     $files = @($hits | Sort-Object LastWriteTime -Descending | Select-Object -First $Max | ForEach-Object {

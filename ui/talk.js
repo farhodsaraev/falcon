@@ -11,6 +11,7 @@ import { follow } from './scroll.js';
 import { showActions, showScout, dossierButton, showDossier, fileButtons, mediaWaiting, archiveMedia } from './media.js';
 import { stepAdd, stepsDone, stepsReset } from './steps.js';
 import { renderChats } from './chatlist.js';
+import { stoppedLine } from './lib/card.js';
 
 // Speed marks for each request, kept on this PC (Settings > About shows them).
 export const speed = createSpeed({ prefs });
@@ -145,6 +146,7 @@ export async function sendToFalcon(text, shown = text) {
   let summary = null;
   let failed = false;
   let keptLine = '';         // a failure said under an answer that had partly arrived
+  let acting = '';           // a step that may send, submit or delete had started (the server says which)
   $('scout').hidden = true;
   $('mind').classList.add('working');
   // The AI can think for a while before its first step; say so at once, instead of an empty list.
@@ -199,6 +201,7 @@ export async function sendToFalcon(text, shown = text) {
       onActions: (items) => { cards = items; },
       onStep: (line, skill) => { step = line; speed.point('step'); stepAdd(line, skill); if (!answer) setOrb('thinking'); },
       onSummary: (s) => { summary = s; },
+      onActing: (what) => { acting = what; },
       onScout: (progress) => { clearWaiting(); showScout(progress); },
       onDossier: (name) => { dossier = name; },
       onFile: (file) => { found = file; },
@@ -217,10 +220,11 @@ export async function sendToFalcon(text, shown = text) {
       clearWaiting();
       reveal.cancel();
       $('scout').hidden = true;
-      answer = russian ? `Остановился, ${addressRu()}.` : `Stopped, ${address()}.`;
+      // Honest about what may already have happened: nothing that sends, submits or deletes, or the step to check.
+      answer = stoppedLine({ step: acting, name: address(), russian });
       $('reply').textContent = answer;
     } else {
-      fail(`I have lost my connection, ${address()}. Please try again in a moment.`);
+      fail(`I have lost my connection, ${address()}. Please try again in a moment.${acting ? ` One step had already started: “${acting}”. Please check it before asking again.` : ''}`);
     }
   }
   clearWaiting();
@@ -263,6 +267,13 @@ export function archiveExchange() {
     $('history').appendChild(line);
   }
   archiveMedia();
+  // Approval cards stay in the history with how they ended.
+  if ($('cards').childElementCount) {
+    const kept = document.createElement('div');
+    kept.className = 'cards';
+    kept.append(...$('cards').children);
+    $('history').appendChild(kept);
+  }
   if ($('actions').childElementCount) {
     const cards = document.createElement('div');
     cards.className = 'actions';
