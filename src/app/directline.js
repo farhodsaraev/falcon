@@ -153,7 +153,7 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
         }
         if (frame.type === 'event' && (frame.event === 'chat' || frame.event === 'agent')) {
           const handler = runs.get(frame.payload?.runId);
-          if (handler) handler(frame.event, frame.payload);
+          if (typeof handler === 'function') handler(frame.event, frame.payload);
         }
       };
     });

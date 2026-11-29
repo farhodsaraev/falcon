@@ -52,7 +52,14 @@ const names = [name, ...aliases].map(words).filter((w) => w.length);
 const fits = (token, word) => token === word || (token.startsWith(word) && token.length - word.length <= (/[а-яё]/.test(word) ? 3 : 1));
 const mentions = (text) => { const tokens = words(text); return names.some((w) => w.every((t) => tokens.some((x) => fits(x, t)))); };
 const each = async (fn) => (await Promise.allSettled([name, ...aliases].map(fn))).flatMap((r) => (r.status === 'fulfilled' && r.value ? [r.value].flat() : []));
-const decode = (s) => String(s ?? '').replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/<[^>]+>/g, '');
+// Plain text from feed XML or HTML: tags are removed until none is left (so a removal cannot join two halves
+// into a new tag), then entities are decoded in one pass, so "&amp;lt;" becomes "&lt;" and never "<".
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'" };
+const decode = (s) => {
+  let text = String(s ?? '').replace(/<!\[CDATA\[|\]\]>/g, '');
+  for (let before = ''; before !== text;) { before = text; text = text.replace(/<[^<>]*>/g, ''); }
+  return text.replace(/&(amp|lt|gt|quot|#39|apos);/g, (_, name) => ENTITIES[name]);
+};
 
 // ---- Wikipedia (English and Russian): the article summary and photo ----
 async function wikipedia(lang) {

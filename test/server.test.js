@@ -39,17 +39,18 @@ const engine = {
     return { code: 0, out: '{}' };
   },
   fetch: async (url, options) => {
-    if (String(url).includes('api.openai.com')) {
+    const host = (() => { try { return new URL(String(url)).host; } catch { return ''; } })();
+    if (host === 'api.openai.com') {
       if (options.headers.Authorization.includes('rejected')) return new Response('{}', { status: 401 });
       return new Response(JSON.stringify({ data: [{ id: 'gpt-6.1-terra' }, { id: 'gpt-6-luna' }, { id: 'gpt-4o' }] }), { status: 200 });
     }
-    if (String(url).includes('api.anthropic.com')) throw new Error('offline');
+    if (host === 'api.anthropic.com') throw new Error('offline');
     if (String(url).includes('api.telegram.org')) {
       calls.push(['telegram', String(url).split('/').pop()]);
       if (String(url).includes('/getMe')) return new Response(JSON.stringify(String(url).includes('bot123456789:') ? { ok: true, result: { id: 123456789, is_bot: true, first_name: 'Falcon', username: 'my_falcon_bot' } } : { ok: false }), { status: String(url).includes('bot123456789:') ? 200 : 401 });
       return new Response(JSON.stringify({ ok: true, result: { url: '' } }));
     }
-    if (String(url).includes('generativelanguage.googleapis.com')) {
+    if (host === 'generativelanguage.googleapis.com') {
       return new Response('{}', { status: options.headers['x-goog-api-key'].includes('Rejected') ? 400 : 200 });
     }
     calls.push(['fetch', url, options.headers.Authorization, JSON.parse(options.body).messages[0].content]);
@@ -858,7 +859,8 @@ test('the key routes clean the paste, refuse OpenRouter management keys and acce
       if (String(url).endsWith('/api/v1/key')) {
         return new Response(JSON.stringify({ data: auth.includes('manage') ? { label: 'm', is_provisioning_key: true } : { label: 'k', limit_remaining: 3 } }));
       }
-      if (String(url).includes('api.openai.com')) {
+      const host = (() => { try { return new URL(String(url)).host; } catch { return ''; } })();
+    if (host === 'api.openai.com') {
         if (auth.includes('restricted')) return new Response(JSON.stringify({ error: { message: 'You have insufficient permissions for this operation. Missing scopes: api.model.read.' } }), { status: 403 });
         return new Response(JSON.stringify({ error: { message: 'Incorrect API key provided.' } }), { status: 401 });
       }

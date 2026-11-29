@@ -94,10 +94,12 @@ async function readDocx(file) {
   const zip = await JSZip.loadAsync(fs.readFileSync(file));
   const xml = await zip.file('word/document.xml')?.async('string');
   if (!xml) throw new Error('This does not look like a Word document.');
-  const text = xml
-    .replace(/<w:tab\/>/g, '\t').replace(/<w:br[^>]*\/>/g, '\n').replace(/<\/w:p>/g, '\n').replace(/<\/w:tc>/g, '\t')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  let text = xml
+    .replace(/<w:tab\/>/g, '\t').replace(/<w:br[^>]*\/>/g, '\n').replace(/<\/w:p>/g, '\n').replace(/<\/w:tc>/g, '\t');
+  // Tags removed until none is left, then entities decoded in one pass (never twice).
+  for (let before = ''; before !== text;) { before = text; text = text.replace(/<[^<>]*>/g, ''); }
+  const entities = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+  text = text.replace(/&(lt|gt|quot|apos|amp);/g, (_, name) => entities[name]);
   return { text };
 }
 

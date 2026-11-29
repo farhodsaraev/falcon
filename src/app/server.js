@@ -1903,11 +1903,12 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       const listed = await api.runEngine(['sessions', '--all-agents', '--json', '--limit', 'all'], { timeoutMs: 60000 });
       const doc = engineJson(listed.out);
       if (listed.code !== 0 || !Array.isArray(doc?.sessions)) return { ok: false, error: 'The engine could not list its conversations.' };
-      const mine = new RegExp(`^agent:([a-z0-9_-]+):${SESSION_KEY}-[0-9a-f]{8}-${id}$`);
+      // A fixed pattern; the chat id is compared as plain text, never built into the pattern.
+      const mine = /^agent:([a-z0-9_-]+):falcon-window-[0-9a-f]{8}-([a-f0-9-]{36})$/;
       let removed = 0;
       for (const session of doc.sessions) {
         const match = mine.exec(String(session.key || ''));
-        if (!match) continue;
+        if (!match || match[2] !== id) continue;
         const gone = await api.runEngine(['sessions', 'delete', session.key, '--agent', match[1], '--yes', '--json'], { timeoutMs: 60000 });
         if (gone.code === 0) removed += 1;
         followed.get(session.key.split(':').slice(2).join(':'))?.();
@@ -2044,7 +2045,13 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       try { const doc = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')); return { ...doc, done: Boolean(doc.callMe || doc.skipped) }; } catch { return { done: false }; }
     },
     'POST /api/profile': async (body) => {
-      const clean = (value, max) => String(value || '').replace(/[\r\n]+/g, ' ').replace(/<!--|-->|[<>`]|falcon-profile:(start|end)/gi, '').trim().slice(0, max);
+      // No angle brackets or backticks at all (so no HTML comment or tag can form in USER.md), and no profile
+      // markers, removed until nothing changes, so a removal cannot join two halves into a new one.
+      const clean = (value, max) => {
+        let text = String(value || '').replace(/[\r\n]+/g, ' ').replace(/[<>`]/g, '');
+        for (let before = ''; before !== text;) { before = text; text = text.replace(/falcon-profile:(start|end)/gi, ''); }
+        return text.trim().slice(0, max);
+      };
       const profile = {
         name: clean(body.name, 60),
         callMe: clean(body.callMe, 30) || 'sir',

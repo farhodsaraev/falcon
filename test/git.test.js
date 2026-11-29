@@ -17,7 +17,7 @@ function release({ digest = DIGEST, url = URL, name = 'MinGit-2.99.0-64-bit.zip'
   const asked = [];
   const fetchImpl = async (u) => {
     asked.push(String(u));
-    if (String(u).includes('api.github.com')) {
+    if (new globalThis.URL(String(u)).host === 'api.github.com') {
       return new Response(JSON.stringify({ assets: [
         { name: 'MinGit-2.99.0-busybox-64-bit.zip', digest: DIGEST, browser_download_url: URL.replace('MinGit-2.99.0', 'MinGit-2.99.0-busybox') },
         { name, digest, browser_download_url: url },

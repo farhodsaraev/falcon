@@ -31,12 +31,22 @@ function stableNode() {
 }
 
 /** Default way to run an engine command when no runner is passed in. */
+/**
+ * One argument quoted the way Windows programs read their command line: backslashes before a quote, and at
+ * the end of a quoted argument, are doubled, so a path like "C:\Folder\" keeps its closing quote.
+ */
+export function windowsArg(arg) {
+  const a = String(arg);
+  if (a && !/[\s"]/.test(a)) return a;
+  return `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+}
+
 function defaultRunEngine(args, { input } = {}) {
   return new Promise((resolve) => {
     const win = process.platform === 'win32';
     // On Windows the command is a .cmd file, which needs the shell; quote anything with a space.
     const child = win
-      ? spawn('openclaw', args.map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)), { shell: true, windowsHide: true })
+      ? spawn('openclaw', args.map(windowsArg), { shell: true, windowsHide: true })
       : spawn('openclaw', args);
     let out = '';
     child.stdout.on('data', (c) => { out += c; });

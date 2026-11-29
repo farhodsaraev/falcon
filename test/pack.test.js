@@ -300,3 +300,14 @@ ${JSON.stringify({ jobs })}` } : { code: 0, out: '' }; };
   assert.deepEqual(none, []);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('engine arguments are quoted the way Windows programs read them', async () => {
+  const { windowsArg } = await import('../falcon-agent/install-falcon.mjs');
+  assert.equal(windowsArg('plain'), 'plain');
+  assert.equal(windowsArg('two words'), '"two words"');
+  const bs = String.fromCharCode(92);   // one backslash
+  assert.equal(windowsArg(`C:${bs}My Folder${bs}`), `"C:${bs}My Folder${bs}${bs}"`, 'a trailing backslash keeps the closing quote');
+  assert.equal(windowsArg('say "hi"'), `"say ${bs}"hi${bs}""`);
+  assert.equal(windowsArg(`a${bs}"b c`), `"a${bs}${bs}${bs}"b c"`, 'backslashes before a quote are doubled');
+  assert.equal(windowsArg(''), '""');
+});
