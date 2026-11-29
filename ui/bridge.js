@@ -145,8 +145,16 @@ export const falcon = {
   // Understanding Telegram voice notes (owners with an OpenRouter key): whether it can be offered, and the switch.
   voiceNotes: () => call('GET', '/api/voicenotes', undefined, { timeoutMs: MINUTE }),
   setVoiceNotes: (enabled) => call('POST', '/api/voicenotes', { enabled }, { timeoutMs: 5 * MINUTE }),
+  // Keep this PC awake while plugged in: { available, on, failed }.
+  awake: () => call('GET', '/api/awake'),
+  setAwake: (on) => call('POST', '/api/awake', { on }),
   chromeTest: () => call('POST', '/api/chrome/test', undefined, { timeoutMs: 2 * MINUTE }),
   openFile: (path, reveal) => call('POST', '/api/file/open', { path, reveal }),
+  // The problem journal and the problem report (Settings > About).
+  journalErrors: (errors) => call('POST', '/api/journal', { errors }),
+  showLog: () => call('POST', '/api/journal/show'),
+  reportSections: () => call('GET', '/api/report'),
+  saveReport: () => call('POST', '/api/report', undefined, { timeoutMs: 5 * MINUTE }),
   // Where the window loads a picture or video Falcon made (only one he offered here).
   mediaUrl: (id) => `/api/media?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`,
 

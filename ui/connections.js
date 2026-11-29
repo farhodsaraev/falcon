@@ -58,6 +58,7 @@ $('tg-pair').addEventListener('click', () => withButton($('tg-pair'), async () =
 // ---- Understanding voice notes on Telegram (owners with an OpenRouter key) ----
 // Shown only where it can work; the switch runs Falcon's set-up step again on the server.
 export async function refreshVoiceNotes() {
+  refreshAwake();   // the same Connections visit
   let r;
   try { r = await falcon.voiceNotes(); } catch { $('voicenotes-box').hidden = true; return; }
   $('voicenotes-box').hidden = !r?.available;
@@ -78,6 +79,31 @@ $('voicenotes-on').addEventListener('change', async () => {
   } catch (error) {
     box.checked = !wanted;
     note('voicenotes-message', reachError(error), 'bad');
+  } finally { box.disabled = false; }
+});
+
+// ---- Keep this PC awake while plugged in (Windows; the icon by the clock holds the request) ----
+const CANNOT_AWAKE = 'Falcon cannot keep this PC awake. Windows refused, or the icon by the clock is not running.';
+function showAwake(r) {
+  $('awake-box').hidden = !r?.available;
+  $('awake-on').checked = Boolean(r?.on);
+  if (r?.on && r.failed) note('awake-message', CANNOT_AWAKE, 'bad');
+}
+async function refreshAwake() {
+  try { showAwake(await falcon.awake()); } catch { $('awake-box').hidden = true; }
+}
+$('awake-on').addEventListener('change', async () => {
+  const box = $('awake-on');
+  const wanted = box.checked;
+  box.disabled = true;
+  try {
+    const r = await falcon.setAwake(wanted);
+    if (r.ok === false) { box.checked = !wanted; note('awake-message', 'That could not be changed just now.', 'bad'); }
+    else if (wanted && r.failed) note('awake-message', CANNOT_AWAKE, 'bad');
+    else note('awake-message', wanted ? 'On. While plugged in, this PC stays awake for Telegram and the briefing.' : 'Off. This PC sleeps as usual.', 'ok');
+  } catch (error) {
+    box.checked = !wanted;
+    note('awake-message', reachError(error), 'bad');
   } finally { box.disabled = false; }
 });
 

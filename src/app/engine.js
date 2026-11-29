@@ -90,7 +90,9 @@ export function engineDir(engine = findEngine()) {
 
 // Every engine command runs with Falcon's folder and Falcon's names (see enginehome.js).
 function childEnv(extraDirs = [], base = engineEnv()) {
-  const env = { ...base, NODE_NO_WARNINGS: '1' };
+  // NODE_USE_SYSTEM_CA: the engine trusts the certificates Windows trusts (antivirus HTTPS scanning, company
+  // proxies). "gateway install --force" records this surrounding in the engine's start file (gateway.cmd).
+  const env = { ...base, NODE_NO_WARNINGS: '1', NODE_USE_SYSTEM_CA: '1' };
   if (!WINDOWS) env.PATH = [...new Set([path.dirname(process.execPath), ...extraDirs, ...(env.PATH || '').split(':')])].join(':');
   return env;
 }

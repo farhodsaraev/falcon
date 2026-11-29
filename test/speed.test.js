@@ -56,7 +56,7 @@ test('speed: the window server is ready in under 1.5 s', async () => {
 
 // The window's own files: their total size is kept within 10% of a recorded budget. Raise the budget on
 // purpose (and say why in the commit) when a feature needs it.
-const UI_BUDGET_BYTES = 251000;   // Stage 2 (2026-11-29): the module split, the message box, speed marks
+const UI_BUDGET_BYTES = 283000;   // Stage 4 (2026-11-29): setup that resumes, keep-awake switch, problem report, window errors
 test('speed: the window\'s files stay within their size budget', () => {
   const ui = fileURLToPath(new URL('../ui/', import.meta.url));
   let total = 0;

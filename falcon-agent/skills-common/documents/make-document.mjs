@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 // A copy the chat can send (the engine sends files only from its own folders); never blocks the result.
 async function readyToSend(file) {
@@ -96,8 +97,8 @@ function crc32(buf) {
   return (c ^ 0xFFFFFFFF) >>> 0;
 }
 
-/** files: { "path/in/zip": string | Buffer }, written in the given order ([Content_Types].xml first). */
-function zip(files) {
+/** files: { "path/in/zip": string | Buffer }, written in the given order ([Content_Types].xml first). Also used by Falcon's problem report. */
+export function zip(files) {
   const now = new Date();
   const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
   const date = ((Math.max(1980, now.getFullYear()) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
@@ -508,7 +509,14 @@ function openFile(file) {
 const KINDS = { docx: 'docx', word: 'docx', doc: 'docx', xlsx: 'xlsx', excel: 'xlsx', xls: 'xlsx', spreadsheet: 'xlsx', pptx: 'pptx', powerpoint: 'pptx', ppt: 'pptx', presentation: 'pptx', slides: 'pptx' };
 const NAMES = { docx: 'Document', xlsx: 'Spreadsheet', pptx: 'Presentation' };
 
-try {
+// Run as a command (the skill), not when another module imports zip() from here.
+function runAsScript() {
+  if (args.includes('--spec')) return true;
+  const same = (p) => { try { const real = fs.realpathSync(p); return process.platform === 'win32' ? real.toLowerCase() : real; } catch { return ''; } };
+  return Boolean(process.argv[1]) && same(process.argv[1]) === same(fileURLToPath(import.meta.url));
+}
+
+if (runAsScript()) try {
   const specPath = option('--spec');
   if (!specPath) fail('Write the document description to a JSON file first and give its path with --spec.');
   if (!fs.existsSync(specPath)) fail(`There is no file at ${specPath}.`);

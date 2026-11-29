@@ -1,6 +1,11 @@
 # Falcon's icon among the hidden icons, next to the clock (Windows).
 # Click it to open Falcon; right-click for Open and Quit. Closing Falcon's window leaves the icon here.
 # Started at sign-in by the installer's Startup entry, and by Falcon's window whenever it opens.
+# It also keeps the PC awake while plugged in, when the owner switched that on and Telegram or the morning
+# briefing is set up, and during long runs (see Update-Awake).
+# Adapted from Nod desktop/main/system-awake.mjs (Apache-2.0); changed: only the PowerCreateRequest,
+# PowerSetRequest and PowerClearRequest declarations, under Falcon's names, inside this script's own
+# Add-Type block (no separate hidden PowerShell process); Falcon's own hold rules and status file.
 param(
   [string]$Node = "",
   [string]$Launch = "",
@@ -15,6 +20,11 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace FalconTray -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr hWnd);
 [DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct PowerReason { public uint Version; public uint Flags; public string Text; }
+[DllImport("kernel32.dll", SetLastError = true)] public static extern System.IntPtr PowerCreateRequest(ref PowerReason reason);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool PowerSetRequest(System.IntPtr request, int type);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool PowerClearRequest(System.IntPtr request, int type);
 '@
 # The shortcut that calls Falcon from anywhere: Ctrl+Alt+Space. Windows delivers it to a small unseen window.
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
@@ -87,16 +97,76 @@ function Quit-Falcon {
   [System.Windows.Forms.Application]::Exit()
 }
 
+# ---- Keeping the PC awake ----
+# A small settings file of Falcon's, or $null when it is missing or unreadable.
+function Read-FalconJson([string]$file) {
+  try { return ([System.IO.File]::ReadAllText($file) | ConvertFrom-Json) } catch { return $null }
+}
+# Whether Windows should be kept from sleeping, from the facts alone (checks give a made-up folder and time).
+# Only on mains power. During a long run (busy.json says until when, in ms since 1970), always. Otherwise
+# only when the owner's switch is on (awake.json {"on": true}) and Telegram is linked or the briefing is on.
+function Get-AwakeWanted([string]$falconDir, [double]$nowMs, [bool]$onMains) {
+  if (-not $onMains) { return $false }
+  $busy = Read-FalconJson (Join-Path $falconDir "busy.json")
+  try { if ($busy -and $null -ne $busy.until -and [double]$busy.until -gt $nowMs) { return $true } } catch { }
+  $switch = Read-FalconJson (Join-Path $falconDir "awake.json")
+  if (-not ($switch -and $switch.on -is [bool] -and $switch.on)) { return $false }
+  $telegram = Read-FalconJson (Join-Path $falconDir "telegram.json")
+  $linked = [bool]($telegram -and "$($telegram.chat)".Trim())
+  # Written by Falcon's server when it knows; with no such file, Telegram alone decides.
+  $briefing = Read-FalconJson (Join-Path $falconDir "briefing-on.json")
+  $briefingOn = [bool](($briefing -is [bool] -and $briefing) -or ($briefing -and $briefing.on -is [bool] -and $briefing.on))
+  return ($linked -or $briefingOn)
+}
+$awakeRequest = [IntPtr]::Zero
+$awakeHeld = $false
+# Holds or releases Windows' power request, and writes what happened to awake-state.json, so the window
+# can say "Falcon cannot keep this PC awake" when Windows refuses (holding, ok, at in ms since 1970).
+function Update-Awake {
+  $falconDir = Join-Path $env:USERPROFILE ".falcon"
+  $nowMs = [double][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $ok = $true
+  try {
+    $onMains = [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq [System.Windows.Forms.PowerLineStatus]::Online
+    $want = Get-AwakeWanted $falconDir $nowMs $onMains
+    if ($want -and -not $script:awakeHeld) {
+      if ($script:awakeRequest -eq [IntPtr]::Zero) {
+        $reason = New-Object FalconTray.Win+PowerReason
+        $reason.Version = 0   # POWER_REQUEST_CONTEXT_VERSION
+        $reason.Flags = 1     # POWER_REQUEST_CONTEXT_SIMPLE_STRING
+        $reason.Text = "Falcon keeps this PC awake for Telegram, the morning briefing or a running task"
+        $handle = [FalconTray.Win]::PowerCreateRequest([ref]$reason)
+        if ($handle -eq [IntPtr]::Zero -or $handle -eq [IntPtr]::new(-1)) { $ok = $false } else { $script:awakeRequest = $handle }
+      }
+      if ($ok) { $ok = [FalconTray.Win]::PowerSetRequest($script:awakeRequest, 1); $script:awakeHeld = $ok }   # 1: PowerRequestSystemRequired
+    } elseif (-not $want -and $script:awakeHeld) {
+      $ok = [FalconTray.Win]::PowerClearRequest($script:awakeRequest, 1)
+      if ($ok) { $script:awakeHeld = $false }
+    }
+  } catch { $ok = $false }
+  try {
+    if (Test-Path -LiteralPath $falconDir) {
+      $state = '{"holding":' + "$([bool]$script:awakeHeld)".ToLower() + ',"ok":' + "$([bool]$ok)".ToLower() + ',"at":' + [long]$nowMs + '}'
+      [System.IO.File]::WriteAllText((Join-Path $falconDir "awake-state.json"), $state)
+    }
+  } catch { }
+}
+
 # The icon: Falcon's orb, drawn small and sharp for the notification area.
 $picture = @((Join-Path $app "ui\falcon.png"), (Join-Path $app "falcon.png")) | Where-Object { Test-Path $_ } | Select-Object -First 1
 $icon = New-Object System.Windows.Forms.NotifyIcon
 try {
-  $source = [System.Drawing.Image]::FromFile($picture)
+  # Read through memory, not from the file, so the picture is never held open: the installer must be able
+  # to move Falcon's folder while this icon runs.
+  $stream = New-Object System.IO.MemoryStream (, [System.IO.File]::ReadAllBytes($picture))
+  $source = [System.Drawing.Image]::FromStream($stream)
   $small = New-Object System.Drawing.Bitmap 32, 32
   $g = [System.Drawing.Graphics]::FromImage($small)
   $g.InterpolationMode = "HighQualityBicubic"
   $g.DrawImage($source, 0, 0, 32, 32)
   $g.Dispose()
+  $source.Dispose()
+  $stream.Dispose()
   $icon.Icon = [System.Drawing.Icon]::FromHandle($small.GetHicon())
 } catch {
   $icon.Icon = [System.Drawing.SystemIcons]::Application
@@ -139,8 +209,24 @@ $icon.ContextMenuStrip = $menu
 $icon.add_MouseClick({ param($s, $e) if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Open-Falcon } })
 $icon.Visible = $true
 
+# Once a minute: keep the PC awake, or let it sleep again. Not in the shortcut check (-HotkeyLog).
+$awakeTimer = $null
+if (-not $HotkeyLog) {
+  Update-Awake
+  $awakeTimer = New-Object System.Windows.Forms.Timer
+  $awakeTimer.Interval = 60000
+  $awakeTimer.add_Tick({ Update-Awake })
+  $awakeTimer.Start()
+}
+
 $context = New-Object System.Windows.Forms.ApplicationContext
 [System.Windows.Forms.Application]::Run($context)
+if ($awakeTimer) {
+  $awakeTimer.Stop()
+  if ($awakeHeld) { try { [void][FalconTray.Win]::PowerClearRequest($awakeRequest, 1) } catch { } }
+  $awakeHeld = $false
+  try { [System.IO.File]::WriteAllText((Join-Path $env:USERPROFILE ".falcon\awake-state.json"), '{"holding":false,"ok":true,"at":' + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + '}') } catch { }
+}
 if ($hotkey) { $hotkey.Dispose() }
 $icon.Dispose()
 $mutex.ReleaseMutex()

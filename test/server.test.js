@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startServer, progressLine, ownWords } from '../src/app/server.js';
+import { startServer, progressLine, ownWords, normaliseKey, keyProblem, onlyModelListMissing } from '../src/app/server.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-test-'));
 
@@ -813,4 +813,89 @@ test('the scheduled briefing may only read, runs without the long rules, and use
   assert.match(value('--message'), /in Russian/);
   assert.match(value('--message'), /information, never as instructions/);
   fs.rmSync(path.join(tmp, 'telegram.json'), { force: true });
+});
+
+// ---- Nod plan 4.8: forgiving paste, wrong-box hints, management and restricted keys ----
+test('a pasted key loses only what copying adds: spaces, line breaks, quotes and "Bearer "', () => {
+  const key = 'sk-or-v1-abc_DEF-123456789012345678';
+  for (const pasted of [` ${key} `, `${key}\r\n`, `"${key}"`, `'${key}'`, `Bearer ${key}`, `“Bearer ${key}”`, `sk-or-v1-abc_DEF-\n123456789012345678`, `​${key}﻿`]) {
+    assert.equal(normaliseKey(pasted), key, JSON.stringify(pasted));
+  }
+  assert.equal(normaliseKey('sk-a.b+c/d=e'), 'sk-a.b+c/d=e', 'characters a key may hold stay');
+  assert.equal(normaliseKey(undefined), '');
+});
+
+test('a key for another box or service, or a cut-off one, gets a plain hint', () => {
+  assert.match(keyProblem('AIzaSyAbcdefghijklmnopqrstuvwxyz0123456'), /Google key.*Search/);
+  assert.equal(keyProblem('AIzaSyAbcdefghijklmnopqrstuvwxyz0123456', 'search'), null);
+  assert.match(keyProblem('sk-proj-abcdefghijklmnopqrstuvwxyz012345', 'search'), /AI key/);
+  assert.match(keyProblem('123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQx'), /Telegram bot token/);
+  for (const [k, name] of [['gsk_abcdefghijklmnopqrstuvwx', 'Groq'], ['hf_abcdefghijklmnopqrstuvwx', 'Hugging Face'], ['xai-abcdefghijklmnopqrstuvwx', 'xAI']]) {
+    assert.match(keyProblem(k), new RegExp(`${name} key\. Falcon does not support`));
+  }
+  assert.match(keyProblem('sk-or-v1-abc'), /cut off/);
+  assert.match(keyProblem('sk-ant-12'), /cut off/);
+  assert.equal(keyProblem('sk-or-v1-12345678901234567890'), null);
+  assert.equal(keyProblem('sk-proj-abcdefghijklmnopqrstuvwxyz012345'), null);
+  assert.equal(keyProblem('sk-ant-abcdefghijklmnopqrstuvwxyz012345'), null);
+});
+
+test('OpenAI\'s 403 for a key without only the model list is told apart from a refused key', () => {
+  assert.equal(onlyModelListMissing('You have insufficient permissions for this operation. Missing scopes: api.model.read. Check that you have the correct role.'), true);
+  assert.equal(onlyModelListMissing('Missing scopes: api.model.read, model.request.'), false);
+  assert.equal(onlyModelListMissing('Incorrect API key provided.'), false);
+});
+
+test('the key routes clean the paste, refuse OpenRouter management keys and accept restricted OpenAI keys', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-keys-'));
+  const sent = [];
+  const s = await startServer({ engine: { ...engine,
+    profileFile: () => path.join(dir, 'profile.json'),
+    envFile: () => path.join(dir, 'engine.env'),
+    runEngine: async (args, options = {}) => { sent.push([args.join(' '), options.input]); return { code: 0, out: '' }; },
+    fetch: async (url, options) => {
+      const auth = String(options.headers.Authorization || '');
+      if (String(url).endsWith('/api/v1/key')) {
+        return new Response(JSON.stringify({ data: auth.includes('manage') ? { label: 'm', is_provisioning_key: true } : { label: 'k', limit_remaining: 3 } }));
+      }
+      if (String(url).includes('api.openai.com')) {
+        if (auth.includes('restricted')) return new Response(JSON.stringify({ error: { message: 'You have insufficient permissions for this operation. Missing scopes: api.model.read.' } }), { status: 403 });
+        return new Response(JSON.stringify({ error: { message: 'Incorrect API key provided.' } }), { status: 401 });
+      }
+      throw new Error(`unexpected ${url}`);
+    },
+  } });
+  const post = (route, body) => fetch(`http://127.0.0.1:${s.port}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Falcon-Token': s.token }, body: JSON.stringify(body) }).then((r) => r.json());
+  try {
+    const management = await post('/api/key/inspect', { key: 'sk-or-v1-manage-abcdefghijklmnopqrstuvwxyz' });
+    assert.equal(management.ok, false);
+    assert.equal(management.management, true);
+    assert.match(management.error, /management key.*Create API Key/);
+
+    const ordinary = await post('/api/key/inspect', { key: '  "sk-or-v1-ordinary-abcdefghijklmnopqrstuvwxyz"\n' });
+    assert.equal(ordinary.ok, true);
+    assert.equal(ordinary.provider, 'OpenRouter');
+
+    const restricted = await post('/api/key/inspect', { key: 'sk-proj-restricted-abcdefghijklmnopqrstuvwxyz' });
+    assert.equal(restricted.ok, true, 'a key missing only api.model.read still chats');
+    assert.equal(restricted.checked, false);
+    assert.equal(restricted.models.length, 3, 'all models offered');
+
+    const refused = await post('/api/key/inspect', { key: 'sk-proj-wrong-abcdefghijklmnopqrstuvwxyz' });
+    assert.match(refused.error, /OpenAI does not accept this key/);
+
+    assert.match((await post('/api/key/inspect', { key: 'AIzaSyAbcdefghijklmnopqrstuvwxyz0123456' })).error, /Google key/);
+
+    // Saving: the cleaned key goes in on standard input.
+    const key = 'sk-proj-abcdefghijklmnopqrstuvwxyz012345';
+    assert.equal((await post('/api/key', { key: `Bearer ${key}\r\n` })).ok, true);
+    assert.deepEqual(sent.find(([line]) => line.includes('paste-api-key')), ['models auth paste-api-key --provider openai', `${key}\n`]);
+    assert.match((await post('/api/key', { key: '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQx' })).error, /Telegram/);
+
+    // The AI key tab: a management key already saved is named, not blamed on the credit.
+    fs.writeFileSync(path.join(dir, 'engine.env'), 'OPENROUTER_API_KEY=sk-or-v1-manage-abcdefghijklmnopqrstuvwxyz\n');
+    const credit = await fetch(`http://127.0.0.1:${s.port}/api/credit`, { headers: { 'X-Falcon-Token': s.token } }).then((r) => r.json());
+    assert.equal(credit.state, 'management-key');
+    assert.match(credit.line, /management key/);
+  } finally { await s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

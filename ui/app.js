@@ -6,7 +6,7 @@ import { $, state, chats, voiceOn, note, alertLine } from './state.js';
 import { follow } from './scroll.js';
 import { refreshConnections, refreshMind, showMind, checkUpdateOnce, refreshSearch } from './settings.js';
 import { refreshDots, applyCache } from './connections.js';
-import { setupLog, setMessage, checkChatgpt, enterFalcon } from './setup.js';
+import { setupLog, setMessage, checkChatgpt, enterFalcon, resumeSetup, setupFinished } from './setup.js';
 import { refreshAbilities, refreshSlowAbilities, refreshLearnedCount, showLearnedCount, showRepairState, showToday, setWide } from './steps.js';
 import { showMedia } from './media.js';
 import { renderChats } from './chatlist.js';
@@ -14,6 +14,10 @@ import { addApproval, removeApproval, cardWaiting } from './cards.js';
 import { refreshVoice, canListen } from './voiceui.js';
 import { speed, archiveExchange, restoreDraft, growBox } from './talk.js';
 import { applyPreviews } from './preview.js';
+import { captureWindowErrors } from './errors.js';
+
+// The window's errors go to Falcon's problem journal, a few at a time (Settings > About > Save a problem report).
+captureWindowErrors((errors) => falcon.journalErrors(errors));
 
 const screens = ['loading', 'setup', 'intro', 'main', 'connections'];
 let mainShownOnce = false;
@@ -107,6 +111,7 @@ falcon.listen({
     follow.newAnswer();
   },
   setup: (progress) => {
+    if (progress.finished) return setupFinished(progress);
     if (progress.detail) return setupLog.add(progress.detail);
     setMessage(progress.text.replace(/…$/, ''), 'working');
     if (progress.step) setupLog.step(progress.step);
@@ -172,6 +177,8 @@ if (screens.includes(query.get('screen'))) {
       updating = Boolean(s.updating);
       updateStep = String(s.step || '').replace(/.$/, '');
       applyServerState(s);
+      // Setup still running (or ended badly) since this window was last open: continue on its screen.
+      if (s.setup) { done = true; clearInterval(ticker); showScreen('setup'); return resumeSetup(s.setup); }
       if (s.ready) { done = true; clearInterval(ticker); return enterFalcon(); }
       if (!s.configured) { done = true; clearInterval(ticker); return showScreen('setup'); }
       setTimeout(wake, Date.now() - startedWaiting > WAKE_GIVE_UP_MS ? 10000 : 3000);

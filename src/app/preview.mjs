@@ -6,6 +6,7 @@
 // its own. It talks to the same engine, so the owner can try the change, but it keeps a copy of his
 // profile and chats in the preview folder, and every action that would change the engine or his settings is
 // refused (server.js, PREVIEW_ALLOWED). Closing the window ends the preview.
+import './systemca.js';   // first: trust the certificates Windows trusts (antivirus, company proxies)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

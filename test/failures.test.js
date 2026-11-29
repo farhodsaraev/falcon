@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { engineError, failureDetails, failureKind, failureMessage } from '../src/app/failures.js';
+import { engineError, failureDetails, failureKind, failureMessage, logFailure, logRepeatedFailure, setFailureSink } from '../src/app/failures.js';
 
 // Sample errors in the shapes the AI services send through the engine (made-up values).
 const SAMPLES = [
@@ -45,4 +45,34 @@ test('the details line is short, masked and keeps the status', () => {
 test('a stream error line and a plain string are both read', () => {
   assert.deepEqual(engineError({ error: { type: 'api_error', message: 'boom' } }), { type: 'api_error', code: '', message: 'boom', status: 0 });
   assert.equal(engineError('plain words', 503).message, 'plain words');
+});
+
+test('logFailure writes one fact to the sink: name, code, status and a short message, never throwing', () => {
+  const seen = [];
+  const before = setFailureSink((event, data) => seen.push([event, data]));
+  try {
+    logFailure('engine_patches', Object.assign(new Error('could not write C:\\x'), { code: 'EPERM', status: 503 }), { step: 'sync' });
+    logFailure('odd', 'just words');
+    logFailure('nothing', null);
+    setFailureSink(() => { throw new Error('broken sink'); });
+    assert.doesNotThrow(() => logFailure('still_fine', new Error('x')));
+  } finally { setFailureSink(before); }
+  assert.equal(seen.length, 3);
+  assert.deepEqual(seen[0], ['failure', { what: 'engine_patches', error: { name: 'Error', code: 'EPERM', status: 503, message: 'could not write C:\\x' }, context: { step: 'sync' } }]);
+  assert.equal(seen[1][1].error.message, 'just words');
+  assert.equal(seen[2][1].what, 'nothing');
+});
+
+test('logRepeatedFailure writes once per 10 minutes, then with how many times it happened', () => {
+  const seen = [];
+  const before = setFailureSink((event, data) => seen.push(data));
+  try {
+    const t = 1_000_000_000;
+    logRepeatedFailure('approvals_poll', 'exit_1', { code: 1 }, undefined, t);
+    logRepeatedFailure('approvals_poll', 'exit_1', { code: 1 }, undefined, t + 1000);
+    logRepeatedFailure('approvals_poll', 'exit_1', { code: 1 }, undefined, t + 2000);
+    logRepeatedFailure('approvals_poll', 'other', { code: 2 }, undefined, t + 3000);
+    logRepeatedFailure('approvals_poll', 'exit_1', { code: 1 }, undefined, t + 601_000);
+  } finally { setFailureSink(before); }
+  assert.deepEqual(seen.map((d) => [d.error.code, d.context.count]), [['1', 1], ['2', 1], ['1', 3]]);
 });

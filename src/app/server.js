@@ -2,6 +2,8 @@
 // It serves the window, runs first-time setup, relays the chat to the local engine,
 // and shows the engine's approval requests so the user can answer them in the window.
 // Adapted from Nod src/providers/chat-sdk/settings.ts (Apache-2.0); changed: only the bot-token pattern, as a plain regular expression.
+// Adapted from Nod src/shared/model-keys.ts and src/providers/pi/models.ts (Apache-2.0); changed: the key prefix table
+// and checks as keyProblem() with Falcon's own wording and boxes, and the api.model.read missing-scope check.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -22,7 +24,9 @@ import { fastLane } from './fastlane.js';
 import { createDirectLine, stepText, stepSkill, actingStep, readHost, approvalOutcome, actingLine } from './directline.js';
 import { createRedactor, errorDetails, secretTextSpans } from './redact.js';
 import { latestRelease } from './updater.js';
-import { engineError, failureDetails, failureKind, failureMessage } from './failures.js';
+import { engineError, failureDetails, failureKind, failureMessage, logFailure, logRepeatedFailure, setFailureSink } from './failures.js';
+import { createJournal, keyFact } from './journal.js';
+import { desktopFolder, saveReport, REPORT_SECTIONS } from './report.js';
 import { admitMedia, keepCopy, keepFolder, mediaType, newestSince, splitMedia } from './media.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -165,6 +169,116 @@ export function recogniseKey(key) {
   if (/^sk-or-/.test(key)) return 'openrouter';
   if (/^sk-ant-/.test(key)) return 'anthropic';
   if (/^sk-/.test(key)) return 'openai';
+  return null;
+}
+
+// ---- A pasted key, made forgiving (Nod plan 4.8) ----
+/**
+ * What the owner pasted, without what copying adds around a key: spaces and line breaks (also invisible
+ * ones), wrapping quotes and a leading "Bearer ". Characters that can be part of a key are never removed.
+ */
+export function normaliseKey(raw) {
+  let key = String(raw ?? '').replace(/[\s ​-‍⁠﻿]+/g, ' ').trim();
+  for (let i = 0; i < 3; i++) {
+    const before = key;
+    key = key.replace(/^bearer\s+/i, '').replace(/^(["'`“”‘’])(.*)(["'`“”‘’])$/s, '$2').trim();
+    if (key === before) break;
+  }
+  return key.replace(/ /g, '');
+}
+
+// How keys start, and which company they belong to (from Nod's table; Falcon's boxes and words).
+const KEY_FORMATS = [
+  { prefix: 'sk-ant-', company: 'anthropic' },
+  { prefix: 'sk-or-', company: 'openrouter' },
+  { prefix: 'sk-proj-', company: 'openai' },
+  { prefix: 'AIza', company: 'google', name: 'Google' },
+  { prefix: 'ABSK', company: 'other', name: 'Amazon Bedrock' },
+  { prefix: 'bedrock-api-key-', company: 'other', name: 'Amazon Bedrock' },
+  { prefix: 'gsk_', company: 'other', name: 'Groq' },
+  { prefix: 'hf_', company: 'other', name: 'Hugging Face' },
+  { prefix: 'xai-', company: 'other', name: 'xAI' },
+];
+const TELEGRAM_TOKEN_SHAPE = /^\d{6,12}:[\w-]{30,60}$/;
+
+/**
+ * A plain hint when a pasted key cannot be right for this box, or null. `box` is 'ai' (the AI key box) or
+ * 'search' (the Google key under Search). Expects a key that normaliseKey() has already cleaned.
+ */
+export function keyProblem(key, box = 'ai') {
+  const value = String(key ?? '');
+  if (!value) return 'Paste your key first.';
+  if (TELEGRAM_TOKEN_SHAPE.test(value)) return 'This is a Telegram bot token. Paste it under Connections, in the Telegram box.';
+  if (/[\x00-\x1f\x7f-\x9f]/.test(value)) return 'This key has characters a key cannot have. Copy it again from the company\'s page.';
+  const format = KEY_FORMATS.find(({ prefix }) => value.startsWith(prefix));
+  if (format && value.length < Math.max(20, format.prefix.length + 8)) return 'This key looks cut off. Copy it again, the whole of it.';
+  if (box === 'search') {
+    if (format?.company === 'google') return null;
+    return recogniseKey(value) ? 'This is an AI key. Paste it under AI key; here goes a Google key, which starts with AIza.' : null;
+  }
+  if (format?.company === 'google') return 'This is a Google key. Paste it under Search, in Settings; here goes an OpenAI, Anthropic or OpenRouter key.';
+  if (format?.company === 'other') return `This is a ${format.name} key. Falcon does not support ${format.name}; use an OpenAI, Anthropic or OpenRouter key.`;
+  if (recogniseKey(value) && value.length < 20) return 'This key looks cut off. Copy it again, the whole of it.';
+  return null;
+}
+
+// An OpenRouter management (provisioning) key only manages other keys: every chat with it fails.
+export const MANAGEMENT_KEY_HINT = 'This is an OpenRouter management key: it can only manage other keys, not chat. Make an ordinary key at openrouter.ai/settings/keys with "Create API Key" (not under Management keys), and paste that one here.';
+export const isManagementKey = (data) => Boolean(data && (data.is_provisioning_key === true || data.is_management_key === true || data.is_management === true));
+
+/** OpenAI's 403 for a restricted key that lacks only the permission to list models (the key still chats). */
+export function onlyModelListMissing(message = '') {
+  const scopes = [...String(message).matchAll(/\bMissing scopes:\s*([\s\S]*?)(?:\.(?=\s|$)|$)/g)];
+  return scopes.length === 1 && scopes[0][1].trim() === 'api.model.read';
+}
+
+// ---- Start-up: one Falcon at a time (Nod plan 4.3; used by launch.js) ----
+export const FALCON_PORT = 47615;
+
+/** What ~/.falcon/window.json says (port, token, preferredPort, pid, openedAt), or null. */
+export function readWindowInfo(file) {
+  try {
+    const info = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return info && typeof info === 'object' && !Array.isArray(info) ? info : null;
+  } catch { return null; }
+}
+
+const validPort = (p) => Number.isInteger(p) && p > 0 && p < 65536;
+
+/** True when Falcon's own page answers on this port within `timeoutMs`. Another program there does not count. */
+export async function falconAnswers(port, { timeoutMs = 1500, fetchFn = fetch } = {}) {
+  if (!validPort(port)) return false;
+  try {
+    const response = await fetchFn(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(timeoutMs) });
+    return response.ok && (await response.text()).includes('F A L C O N');
+  } catch { return false; }
+}
+
+/** The ports to try, in order: the one kept from an earlier start when 47615 was taken, then 47615. 0 = any free one. */
+export function portChoices(saved) {
+  return [...new Set([validPort(saved?.preferredPort) ? saved.preferredPort : null, FALCON_PORT].filter(Boolean)), 0];
+}
+
+/**
+ * A lock file made only when absent ("wx"), for the first seconds of a start, when two double-clicks
+ * would otherwise both find no Falcon. Returns a function that removes it, or null when another start that
+ * is still running holds it. A lock left by a process that is gone, or older than `staleMs`, is taken over.
+ */
+export function takeStartLock(file, { pid = process.pid, staleMs = 120000, alive = (id) => { try { process.kill(id, 0); return true; } catch (err) { return err?.code === 'EPERM'; } } } = {}) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ pid, at: Date.now() }), { flag: 'wx', mode: 0o600 });
+      return () => { try { if (readWindowInfo(file)?.pid === pid) fs.rmSync(file, { force: true }); } catch { /* gone */ } };
+    } catch (err) {
+      if (err?.code !== 'EEXIST') return () => {};   // no lock possible (a locked-down folder): start anyway
+      const held = readWindowInfo(file);
+      let age = Infinity;
+      try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { /* just removed */ }
+      if (held?.pid && held.pid !== pid && alive(held.pid) && age < staleMs) return null;
+      try { fs.rmSync(file, { force: true }); } catch { return null; }
+    }
+  }
   return null;
 }
 
@@ -336,7 +450,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       if (!dir) return;
       const { patchPairingText } = await import(pathToFileURL(path.join(PACK_DIR, 'engine-addon', 'pairing.js')).href);
       patchPairingText(dir);
-    } catch { /* the engine keeps its own wording; nothing else depends on this */ }
+    } catch (error) { logFailure('pairing_text', error); /* the engine keeps its own wording; nothing else depends on this */ }
   };
   // A start check of a workshop copy (see workshop.js) only proves it starts: it changes nothing.
   if (!engine.startCheck) ownPairingText();
@@ -347,7 +461,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     ? moveHome({ runEngine: api.runEngine, engineReady: () => api.engineReady() })
       // His skills are approved by their full path, which just changed: teach them again at the next chance.
       .then((result) => { if (result === 'moved') { try { fs.rmSync(stampFile(), { force: true }); } catch { /* refreshed later */ } } })
-      .catch(() => {}).finally(() => { moving = null; })
+      .catch((error) => logFailure('engine_home_move', error)).finally(() => { moving = null; })
     : null;
   const token = crypto.randomBytes(24).toString('hex');
   const clients = new Set();
@@ -356,6 +470,13 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   const knownSecrets = [token, ...envSecrets()];
   const redactor = createRedactor({ knownSecrets });
   const addSecret = (secret) => { if (secret && !knownSecrets.includes(secret)) { knownSecrets.push(secret); redactor.add(secret); } };
+  // The problem journal (Nod plan 4.5): facts on this PC only, through the same redactor. Checks pass their
+  // own (engine.journal) or get none, so they never write into the real ~/.falcon.
+  const journal = 'journal' in engine ? engine.journal : (Object.keys(engine).length ? null : createJournal({ redactor }));
+  const journalNote = (event, data) => { try { journal?.record(event, data); } catch { /* never breaks the work */ } };
+  if (journal) setFailureSink((event, data) => journal.record(event, data));
+  const windowErrors = [];          // the window's last 10 errors, for a problem report
+  let windowErrorsAt = 0;
   // Saved chats keep his own words, addresses and paths; only keys, passwords, sign-in codes and card
   // numbers are hidden before anything is written to disk.
   const KEEP_IN_HISTORY = new Set(['home', 'email', 'ip', 'format']);
@@ -397,6 +518,33 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   let updateRunning = false;
   const busy = () => Boolean(moving) || setupRunning || refreshing || updateRunning || chatsInFlight > 0 || Boolean(api.repairs?.busy());
 
+  // ---- Keeping the PC awake (Nod plan 4.7): small files the icon by the clock (tray.ps1) reads ----
+  // awake.json {on}: the owner's switch. briefing-on.json {on}: a briefing is set. busy.json {until}: work has
+  // run for over a minute (a chat, setup, an update, a repair), refreshed while it lasts, removed when idle.
+  // awake-state.json {ok} is written by the icon: ok:false when Windows refused the request.
+  const falconFile = (name) => path.join(path.dirname(api.profileFile()), name);
+  const writeFalconFile = (name, data) => {
+    try { fs.mkdirSync(path.dirname(falconFile(name)), { recursive: true }); fs.writeFileSync(falconFile(name), JSON.stringify(data)); } catch { /* the icon keeps its last state */ }
+  };
+  const readFalconFile = (name) => { try { return JSON.parse(fs.readFileSync(falconFile(name), 'utf8')); } catch { return null; } };
+  const QUIT_WAIT_MS = engine.quitWaitMs ?? 15000;
+  const BUSY_TICK_MS = engine.busyTickMs ?? 20000;
+  const BUSY_AFTER_MS = engine.busyAfterMs ?? 60000;
+  let busySince = 0;
+  let busyFileWritten = false;
+  const busyWatch = setInterval(() => {
+    if (!busy()) {
+      busySince = 0;
+      if (busyFileWritten) { busyFileWritten = false; try { fs.rmSync(falconFile('busy.json'), { force: true }); } catch { /* left; it runs out by itself */ } }
+      return;
+    }
+    busySince ||= Date.now();
+    if (Date.now() - busySince < BUSY_AFTER_MS) return;
+    writeFalconFile('busy.json', { until: Date.now() + 5 * 60000 });
+    busyFileWritten = true;
+  }, BUSY_TICK_MS);
+  busyWatch.unref?.();
+
   // ---- Out of credit, and back again ----
   // Seen on a real PC: once the OpenRouter account ran dry, the engine marked the key "disabled: billing"
   // and kept refusing it after the user had topped it up. Falcon asks OpenRouter himself whether there is
@@ -418,7 +566,9 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       const account = await ask('credits').catch(() => null);
       const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
       // A key can have its own spending limit; a top-up of the account does not raise it.
-      const state = typeof own.limit_remaining === 'number' && own.limit_remaining <= 0 ? 'key-limit'
+      // A management key cannot chat at all (Nod plan 4.8): say so instead of blaming the credit.
+      const state = isManagementKey(own) ? 'management-key'
+        : typeof own.limit_remaining === 'number' && own.limit_remaining <= 0 ? 'key-limit'
         : account && typeof account.total_credits === 'number' && account.total_credits - (account.total_usage || 0) <= 0 ? 'empty' : 'ok';
       lastCredit = {
         state,
@@ -436,6 +586,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   // One plain line for the AI key tab: what OpenRouter has billed and what is left. No AI is used.
   function creditLine(c) {
     if (!c) return '';
+    if (c.state === 'management-key') return MANAGEMENT_KEY_HINT;
     const usd = (v) => `$${v.toFixed(2)}`;
     const billed = c.usageMonthly ?? c.usage;
     const parts = [];
@@ -540,9 +691,11 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       if (result?.ok !== false) {
         refreshLine = 'Restarting my engine to apply my new settings';
         const restarted = await restartEngineAfterSettings();
-        if (restarted.ok && await waitForEngineReady()) writeStamp(now);   // otherwise: try again at the next start
-      }
-    } catch { /* try again at the next start */ } finally { refreshing = false; }
+        const back = restarted.ok && await waitForEngineReady();
+        journalNote('update_rules', { phase: back ? 'done' : 'engine_not_back' });
+        if (back) writeStamp(now);   // otherwise: try again at the next start
+      } else journalNote('update_rules', { phase: 'install_failed' });
+    } catch (error) { logFailure('update_rules', error); /* try again at the next start */ } finally { refreshing = false; }
   }
   // Earlier setups added the engine's own default model as a backup. For an OpenAI key it costs about ten
   // times more, and the engine switched to it unseen. If a backup costs more than the main model, the list
@@ -936,8 +1089,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
             const listed = (JSON.parse(out.slice(start)).approvals || []).filter((item) => item?.id);
             for (const item of listed) addApproval(item, item.kind);
             if (!approvalsPushed()) keepOnlyApprovals(new Set(listed.map((item) => String(item.id))));
-          } catch { /* unreadable answer: try again next round */ }
-        }
+          } catch (error) { logRepeatedFailure('approvals_poll', 'unreadable', error); /* try again next round */ }
+        } else logRepeatedFailure('approvals_poll', `exit_${code}`, { code });
         // Each check starts a heavy program (6 to 9 seconds on a real PC), so leave room between them.
         if (!pushed) await new Promise((resolve) => setTimeout(resolve, APPROVAL_POLL_MS));
       }
@@ -1074,14 +1227,31 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   }
 
   // ---- First-time setup ----
+  // The last step setup reported, so a window opened again during setup continues where it was (Nod plan 4.3):
+  // the server keeps running through setup when the window is closed (watchForGoodbye waits while busy).
+  let setupProgress = null;        // { running, startedAt, at, text, step, left } or, once over, { running: false, ok, error, detail }
+  const tellSetup = (data) => {
+    setupProgress = { ...setupProgress, ...data, running: true, at: Date.now() };
+    broadcast('setup', data);
+  };
   async function setup({ key, accepted, model, chatgpt = false }) {
     // Seconds each step usually takes, measured on clean machines by the install test; the window shows the time left.
     const USUAL = { engine: process.platform === 'win32' ? 360 : 90, key: 60, start: 10, manners: 45, wake: 300 };
     const ORDER = ['engine', 'key', 'start', 'manners', 'wake'];
-    const step = (text, name) => broadcast('setup', { text, step: name, left: ORDER.slice(ORDER.indexOf(name)).reduce((sum, n) => sum + USUAL[n], 0) });
+    const setupStarted = Date.now();
+    const step = (text, name) => {
+      journalNote('setup', { step: name, ms: Date.now() - setupStarted });
+      return tellSetup({ text, step: name, left: ORDER.slice(ORDER.indexOf(name)).reduce((sum, n) => sum + USUAL[n], 0) });
+    };
     // The real lines the installers print, shown under the step so the wait is not a blank spinner.
     const detail = (line) => { const text = progressLine(line); if (text) broadcast('setup', { detail: text }); };
     if (!accepted) return { ok: false, error: 'Please tick the box to continue.' };
+    // A wrong or cut-off key is said at once, not after a six-minute engine install.
+    key = normaliseKey(key);
+    if (!chatgpt && !api.readGateway()) {
+      const problem = keyProblem(key);
+      if (problem) return { ok: false, error: problem };
+    }
 
     // A new computer: the engine's files go in Falcon's folder from the start (see enginehome.js).
     if (!Object.keys(engine).length) { try { prepareEngineHome(); } catch { /* the engine uses its own folder */ } }
@@ -1098,7 +1268,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       const onboard = await api.runEngine(['onboard', '--non-interactive', '--accept-risk', '--mode', 'local', '--auth-choice', 'skip',
         '--gateway-bind', 'loopback', '--gateway-auth', 'token', '--install-daemon', '--agent-name', 'Falcon'], { timeoutMs: 600000, onLine: detail });
       if (onboard.code !== 0 || !api.readGateway()) return { ok: false, error: 'The engine could not be set up.', detail: failureLines(onboard.out) };
-      broadcast('setup', { text: 'Sign in with ChatGPT in the window that opened. Falcon carries on by himself when you have finished.', step: 'key', left: 240 });
+      tellSetup({ text: 'Sign in with ChatGPT in the window that opened. Falcon carries on by himself when you have finished.', step: 'key', left: 240 });
       const signed = await signInWithChatGPT();
       if (!signed.ok) return signed;
     }
@@ -1138,7 +1308,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     }
 
     step('Waking Falcon…', 'wake');
-    broadcast('setup', { text: 'Restarting my engine to apply my new settings…', step: 'wake', left: Math.ceil(WAKE_PATIENCE_MS / 1000) });
+    tellSetup({ text: 'Restarting my engine to apply my new settings…', step: 'wake', left: Math.ceil(WAKE_PATIENCE_MS / 1000) });
     const restarted = await restartEngineAfterSettings();
     if (!restarted.ok) return restarted;
     if (await waitForEngineReady()) { writeStamp(api.packStamp()); return { ok: true }; }
@@ -1229,7 +1399,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         if (fastNotes.length > 12) fastNotes.shift();
         return;
       }
-    } catch { /* the usual way, below */ } finally { chatsInFlight--; }
+    } catch (error) { logRepeatedFailure('fast_lane', error?.code || error?.name || 'error', error); /* the usual way, below */ } finally { chatsInFlight--; }
     // Tell the AI what was done meanwhile without it, so "open it" or "what is on this slide" still make sense.
     const meanwhile = fastNotes.length
       ? `[Note from your own window, not from the user: since your last reply you already carried out these quick requests yourself; they are done, do not repeat them. ${fastNotes.map((n, i) => `(${i + 1}) ${n}`).join(' ')}]\n\n`
@@ -1362,6 +1532,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         if (refusal && OUT_OF_CREDIT.test(refusal)) {
           const name = callMeNow();
           if (credit !== 'no-openrouter') watchCredit();
+          if (credit === 'management-key') throw Object.assign(new Error('management key'), { say: `${MANAGEMENT_KEY_HINT.replace(/ here\.$/, ' under Settings > AI key.')}` });
           const why = credit === 'key-limit'
             ? `The key I think with has used up its own spending limit on OpenRouter, ${name}. Raise it at openrouter.ai/settings/keys, or pick "No limit" there.`
             : credit === 'no-openrouter'
@@ -1390,7 +1561,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       send('summary', { fast: false, steps: stepsTaken, ms: Date.now() - asked });
       send('done', {});
       // A new program in something he just learned waits for the user's yes: the window points to it.
-      try { await recheckPrograms(); } catch { /* checked again when Settings is opened */ }
+      try { await recheckPrograms(); } catch (error) { logRepeatedFailure('learned_recheck', 'error', error); /* checked again when Settings is opened */ }
       const learnedNow = { count: learnedNames().length, waiting: waitingPrograms().length };
       // He learned or dropped something in this answer: Settings > Learned asks the engine afresh.
       if (!lastLearned || (lastLearned.count !== learnedNow.count || lastLearned.waiting !== learnedNow.waiting)) uncache('learned');
@@ -1747,6 +1918,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     'GET /api/state': async () => {
       if (moving || adopting) return { configured: true, ready: false, updating: true };
       const configured = Boolean(api.readGateway());
+      // Setup under way (the window was closed and opened again): the window continues on the setup screen.
+      if (setupRunning && setupProgress?.running) return { configured, ready: false, setup: { ...setupProgress, running: true, now: Date.now() } };
       let ready = configured && await api.engineReady();
       // Set up before but asleep (for example after a restart): wake it quietly, once. The engine can take
       // minutes to start on a busy computer; starting it again meanwhile ran several copies that blocked
@@ -1766,7 +1939,10 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       // its opening screen, and says why, until that is done.
       if (ready) refreshPack().catch(() => {});
       if (ready && refreshing) return { configured, ready: false, updating: true, step: refreshLine };
-      return { configured, ready, ...(api.preview ? { preview: true } : {}) };
+      // A setup that failed while no window was open: the setup screen says why.
+      const failed = !configured && setupProgress && !setupProgress.running && !setupProgress.ok ? { setup: { running: false, ok: false, error: setupProgress.error, detail: setupProgress.detail } } : {};
+      // busy: Falcon is working on something (the quality check waits rather than run beside it).
+      return { configured, ready, ...failed, ...(busy() ? { busy: true } : {}), ...(api.preview ? { preview: true } : {}) };
     },
     // ---- Update: one button for Falcon and the engine he runs on, under Falcon's name ----
     'GET /api/update': async () => {
@@ -1792,6 +1968,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
           if (api.engineVersion() !== info.engineTarget) {
             // Not installed: the old engine is still in place. Start it again in case the updater stopped it.
             await api.runEngine(['gateway', 'start'], { timeoutMs: 120000 });
+            journalNote('update', { part: 'engine', phase: 'not_installed', code: result.code, target: info.engineTarget });
             return { ok: false, error: 'The engine could not be updated. Nothing else was changed.', detail: failureLines(result.out) };
           }
           engineUpdated = true;
@@ -1800,7 +1977,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
           say('Finishing the update');
           const repaired = result.code === 0 ? null : await api.runEngine(['update', 'repair', '--yes'], progress);
           await ownPairingText();          // a new engine brings its own wording back
-          try { await syncEnginePatches({ restart: false }); } catch { /* put back at the next start */ }
+          try { await syncEnginePatches({ restart: false }); } catch (error) { logFailure('engine_patches', error); /* put back at the next start */ }
           say('Starting again');
           await api.runEngine(['gateway', 'start'], { timeoutMs: 120000 });
           let awake = false;
@@ -1808,16 +1985,18 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
             awake = await api.engineReady();
             if (!awake) await new Promise((resolve) => setTimeout(resolve, UPDATE_WAKE_MS));
           }
+          journalNote('update', { part: 'engine', phase: awake ? 'done' : 'not_awake', target: info.engineTarget, repaired: Boolean(repaired) });
           if (!awake) {
             return { ok: false, error: 'The engine was updated but did not start again. Restart the computer; if Falcon still cannot reach it, contact the people who set him up.',
               detail: failureLines(`${result.out}\n${repaired?.out || ''}`) };
           }
           // A new engine may forget settings Falcon depends on: apply them again.
           say('Teaching Falcon his manners again');
-          try { await api.installFalcon({ runEngine: api.runEngine, log: () => {} }); writeStamp(api.packStamp()); } catch { /* done again at the next start */ }
+          try { await api.installFalcon({ runEngine: api.runEngine, log: () => {} }); writeStamp(api.packStamp()); } catch (error) { logFailure('update_rules', error); /* done again at the next start */ }
         }
         if (info.falconNewer && info.canUpdateFalcon) {
           say('Fetching the new Falcon. He will close and open again by himself');
+          journalNote('update', { part: 'falcon', phase: 'installer_started' });
           setTimeout(() => api.runInstaller(), 800).unref?.();
           return { ok: true, restarting: true, engineUpdated };
         }
@@ -1850,7 +2029,14 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     'POST /api/setup': async (body) => {
       if (setupRunning) return { ok: false, error: 'Setup is already running.' };
       setupRunning = true;
-      try { return await setup(body); } finally { setupRunning = false; }
+      setupProgress = { running: true, startedAt: Date.now(), at: Date.now(), chatgpt: body.chatgpt === true };
+      let result = { ok: false, error: 'Setup was interrupted.' };
+      try { result = await setup(body); return result; } finally {
+        setupRunning = false;
+        // A window opened again during setup learns how it ended (the one that pressed Start gets the reply too).
+        setupProgress = { running: false, ok: Boolean(result?.ok), error: result?.error || '', detail: result?.detail || '', at: Date.now() };
+        broadcast('setup', { finished: true, ok: setupProgress.ok, error: setupProgress.error, detail: setupProgress.detail });
+      }
     },
     // ---- Who Falcon serves: a short profile he reads at the start of every conversation ----
     // Done once he has introduced himself or skipped it (a profile holding only a voice-notes choice is not).
@@ -1870,18 +2056,21 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       try { const before = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')); if (typeof before?.voiceNotes === 'boolean') profile.voiceNotes = before.voiceNotes; } catch { /* first time */ }
       // USER.md, the engine's file about him: Falcon's short header and this introduction, in place of the
       // engine's template (Nod plan 2.15); real notes taken since are kept.
-      try { await api.writeUserFile({ workspace: api.workspaceDir(), profile }); } catch { /* written again at the next start */ }
+      try { await api.writeUserFile({ workspace: api.workspaceDir(), profile }); } catch (error) { logFailure('user_file', error); /* written again at the next start */ }
       fs.mkdirSync(path.dirname(api.profileFile()), { recursive: true });
       fs.writeFileSync(api.profileFile(), JSON.stringify(profile, null, 2));
       // Write the chosen form of address into Falcon's rules straight away.
-      try { await api.installFalcon({ skipSettings: true, profileFile: api.profileFile(), workspace: api.workspaceDir(), log: () => {} }); } catch { /* rules are refreshed at the next start */ }
+      try { await api.installFalcon({ skipSettings: true, profileFile: api.profileFile(), workspace: api.workspaceDir(), log: () => {} }); } catch (error) { logFailure('profile_rules', error); /* rules are refreshed at the next start */ }
+      journalNote('settings', { changed: 'profile', language: profile.language, skipped: profile.skipped });
       return { ok: true, callMe: profile.callMe };
     },
 
     // ---- What kind of key is this, does its company accept it, and which models can it use? ----
     // The key is sent only to the company it belongs to, to ask for its list of models.
     'POST /api/key/inspect': async (body) => {
-      const key = String(body.key || '').trim();
+      const key = normaliseKey(body.key);
+      const problem = keyProblem(key);
+      if (problem) return { ok: false, error: problem };
       const id = KEY_SHAPE.test(key) ? recogniseKey(key) : null;
       if (!id) return { ok: false, error: 'I do not recognise this key. OpenAI keys start with sk-, Anthropic keys with sk-ant-, OpenRouter keys with sk-or-.' };
       const provider = PROVIDERS[id];
@@ -1897,6 +2086,16 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         accepted = response.ok ? true : (response.status === 401 || response.status === 403 ? false : null);
         if (response.ok && id !== 'openrouter') {
           available = new Set(((await response.json()).data || []).map((m) => m.id));
+        }
+        // A management key answers here but fails on every chat.
+        if (response.ok && id === 'openrouter' && isManagementKey((await response.json().catch(() => ({}))).data)) {
+          return { ok: false, error: MANAGEMENT_KEY_HINT, management: true };
+        }
+        // A restricted OpenAI key without only the right to list models still chats: offer every model.
+        if (response.status === 403 && id === 'openai') {
+          let said = '';
+          try { said = String((await response.json()).error?.message || ''); } catch { /* not JSON */ }
+          if (onlyModelListMissing(said)) accepted = null;
         }
       } catch { /* leave as "could not check" */ }
       if (accepted === false) return { ok: false, error: `${provider.name} does not accept this key. Check that it was copied completely.` };
@@ -1922,7 +2121,9 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
 
     // ---- AI keys: add or replace one later. The key travels on standard input, never on a command line. ----
     'POST /api/key': async (body) => {
-      const key = String(body.key || '').trim();
+      const key = normaliseKey(body.key);
+      const problem = key ? keyProblem(key) : null;
+      if (problem) return { ok: false, error: problem };
       if (!KEY_SHAPE.test(key)) return { ok: false, error: 'That does not look like an API key.' };
       const provider = recogniseKey(key);
       if (!provider) return { ok: false, error: 'I do not recognise this kind of key.' };
@@ -1955,6 +2156,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         const set = await api.runEngine(['models', 'set', chosen.model], { timeoutMs: 60000 });
         if (set.code === 0) thinking = chosen.label;
       }
+      journalNote('settings', { changed: 'ai_key', provider, ...keyFact(provider, true), model: thinking ? 'set' : 'kept' });
       return { ok: true, provider: PROVIDERS[provider].name, thinking };
     },
 
@@ -1977,7 +2179,9 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       return { google, via: google ? 'google' : openrouter ? 'openrouter' : other };
     },
     'POST /api/search': async (body) => {
-      const key = String(body.key || '').trim();
+      const key = normaliseKey(body.key);
+      const problem = key ? keyProblem(key, 'search') : null;
+      if (problem) return { ok: false, error: problem };
       if (!GOOGLE_KEY_SHAPE.test(key)) return { ok: false, error: 'That does not look like a Google key. It starts with AIza.' };
       try {
         const response = await api.fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(15000) });
@@ -2169,14 +2373,91 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       } else api.openPath(body.reveal ? path.dirname(file) : file);
       return { ok: true };
     },
+    // ---- Problem journal and problem report (Nod plan 4.5 and 4.6) ----
+    // The window's last errors, sent now and then (at most every 5 seconds, 10 at a time).
+    'POST /api/journal': async (body) => {
+      if (Date.now() - windowErrorsAt < 5000) return { ok: false, later: true };
+      windowErrorsAt = Date.now();
+      const errors = Array.isArray(body.errors) ? body.errors.slice(-10) : [];
+      for (const e of errors) {
+        const item = {
+          type: ['error', 'rejection', 'render'].includes(e?.type) ? e.type : 'error',
+          message: redactor.text(String(e?.message || '').slice(0, 2000)),
+          stack: e?.stack ? redactor.text(String(e.stack).slice(0, 8000)) : undefined,
+          count: Math.min(9999, Math.max(1, Number.parseInt(e?.count, 10) || 1)),
+          at: Date.now() - Math.min(1_800_000, Math.max(0, Number(e?.ageMs) || 0)),
+        };
+        windowErrors.push(item);
+        journalNote('window_error', { type: item.type, message: item.message.slice(0, 300), count: item.count });
+      }
+      windowErrors.splice(0, Math.max(0, windowErrors.length - 10));
+      return { ok: true };
+    },
+    // "Show the log": the journal, offered to the Show button (POST /api/file/open with reveal).
+    'POST /api/journal/show': async () => {
+      if (!journal) return { ok: false, error: 'There is no log on this computer yet.' };
+      await journal.flush();
+      try { fs.mkdirSync(journal.dir, { recursive: true }); if (!fs.existsSync(journal.file)) fs.writeFileSync(journal.file, ''); } catch { return { ok: false, error: 'The log could not be opened.' }; }
+      offeredFiles.add(journal.file);
+      return { ok: true, path: journal.file };
+    },
+    // What a problem report holds, listed in the window before it is saved.
+    'GET /api/report': async () => ({ sections: REPORT_SECTIONS.map(([name, label]) => ({ name, label })) }),
+    // Saves the report on the Desktop and offers it to the Show button. No chat text goes in.
+    'POST /api/report': async () => {
+      const readJsonFile = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+      const profile = readJsonFile(api.profileFile()) || {};
+      const config = readJsonFile(path.join(path.dirname(api.envFile()), 'openclaw.json')) || {};
+      const configured = Boolean(api.readGateway());
+      const model = String((typeof config.agents?.defaults?.model === 'string' ? config.agents.defaults.model : config.agents?.defaults?.model?.primary) || '');
+      const owner = Object.entries(PROVIDERS).find(([, p]) => p.models.some((m) => m.model === model));
+      const envKey = (name) => Boolean(readEnvKey(api.envFile(), name));
+      const settings = {
+        aiKeyOpenRouter: envKey('OPENROUTER_API_KEY'), aiKeyOpenAI: envKey('OPENAI_API_KEY'), aiKeyAnthropic: envKey('ANTHROPIC_API_KEY'),
+        voiceKey: Boolean(await api.voiceKey.get().catch(() => null)), chatgptSignedIn: chatgptOn(),
+        telegram: fs.existsSync(telegramFile()), voiceNotes: profile.voiceNotes === true, introduced: Boolean(profile.callMe || profile.skipped),
+        safetyChecks: readJsonFile(path.join(falconDir(), 'gate-off.json'))?.off !== true,
+        installedCopy: Boolean(api.isInstalledCopy()), engineSetUp: configured,
+      };
+      const result = await saveReport({
+        folder: api.reportFolder ? api.reportFolder() : desktopFolder(),
+        app: api.appInfo(), engineVersion: api.engineVersion(), model, provider: owner?.[0] || (model.split('/')[0] || ''),
+        engineState: moving || adopting || refreshing ? 'updating' : !configured ? 'not-set-up' : (await api.engineReady()) ? 'ready' : 'asleep',
+        settings, personal: api.readChanges ? api.readChanges() : readChanges(), repair: api.repairs?.status?.() || null,
+        journal: journal ? (o) => journal.snapshot(o) : null,
+        installLogFile: api.installLogFile ? api.installLogFile() : path.join(os.tmpdir(), 'falcon-install.log'),
+        windowErrors, knownSecrets,
+        exportEngine: configured ? async (out) => (await api.runEngine(['gateway', 'diagnostics', 'export', '--output', out], { timeoutMs: 120000 })).code === 0 : null,
+      });
+      journalNote('report', { saved: result.ok });
+      if (result.ok) offeredFiles.add(result.path);
+      return result.ok ? { ok: true, path: result.path, name: result.name, sections: result.sections } : result;
+    },
     // The keyboard shortcut was pressed: ask the open window to come forward and listen.
     'POST /api/summon': async () => {
       broadcast('summon', {});
       return { ok: true, windows: clients.size };
     },
+    // The installer asks Falcon to quit gently first (Nod plan 4.1): work under way gets up to 15 s to
+    // finish (QUIT_WAIT_MS), and the installer forces only after 20 s.
     'POST /api/quit': async () => {
+      const until = Date.now() + QUIT_WAIT_MS;
+      while (busy() && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
+      const waited = busy();
       setTimeout(() => onIdle('quit'), 300).unref?.();
-      return { ok: true };
+      return { ok: true, ...(waited ? { busy: true } : {}) };
+    },
+
+    // ---- Keep this PC awake while plugged in (the icon by the clock does it; Nod plan 4.7) ----
+    'GET /api/awake': async () => {
+      const state = readFalconFile('awake-state.json');
+      return { available: process.platform === 'win32', on: readFalconFile('awake.json')?.on === true, failed: state?.ok === false };
+    },
+    'POST /api/awake': async (body) => {
+      const on = body.on === true;
+      writeFalconFile('awake.json', { on });
+      const state = readFalconFile('awake-state.json');
+      return { ok: readFalconFile('awake.json')?.on === on, on, failed: state?.ok === false };
     },
 
     // ---- Voice ----
@@ -2211,16 +2492,19 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     'GET /api/briefing': async () => cached('briefing', CACHE_MS, async () => {
       const job = (await briefingJobs())[0];
       const [minute, hour] = (job?.schedule?.expr || '0 8 * * *').split(' ');
+      if (!api.preview) writeFalconFile('briefing-on.json', { on: Boolean(job?.enabled) });   // for the icon (keep awake)
       return { enabled: Boolean(job?.enabled), time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}` };
     }),
     'POST /api/briefing': async (body) => {
       const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(body.time || ''));
       if (body.enabled && !match) return { ok: false, error: 'Choose a time first.' };
       for (const job of await briefingJobs()) await api.runEngine(['cron', 'rm', job.id], { timeoutMs: 60000 });
+      writeFalconFile('briefing-on.json', { on: false });
       if (!body.enabled) return { ok: true, enabled: false };
       const chat = await telegramChat();
       if (!chat) return { ok: false, error: 'I do not know your Telegram chat yet. Send Falcon any message in Telegram, then try again.' };
       const added = await addBriefing({ chat, hour: Number(match[1]), minute: Number(match[2]) });
+      if (added) writeFalconFile('briefing-on.json', { on: true });
       return added ? { ok: true, enabled: true } : { ok: false, error: 'The briefing could not be scheduled.' };
     },
     'POST /api/briefing/now': async () => {
@@ -2336,10 +2620,11 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       let ok = false;
       if (raw !== id || !id.startsWith('id64_')) {
         if (api.directLine?.resolveApproval && api.directLine.connected?.()) {
-          try { await api.directLine.resolveApproval({ id: raw, kind, decision: body.decision }); ok = true; } catch { /* the command line below */ }
+          try { await api.directLine.resolveApproval({ id: raw, kind, decision: body.decision }); ok = true; } catch (error) { logFailure('approval_direct_line', error, { kind }); /* the command line below */ }
         }
       }
       if (!ok) ok = (await api.runEngine(['approvals', 'resolve', id, body.decision, '--json'], { timeoutMs: 30000 })).code === 0;
+      journalNote('approval', { kind, decision: body.decision, ok });
       // Answered (by this window, or first by someone else): gone from every open window.
       if (ok) { const outcome = body.decision === 'deny' ? 'denied' : 'allowed'; dropApproval(raw, outcome); if (id !== raw) dropApproval(id, outcome); }
       return { ok };
@@ -2356,6 +2641,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         const file = path.join(falconDir(), 'gate-off.json');
         fs.writeFileSync(`${file}.tmp`, JSON.stringify({ off: body.off, at: new Date().toISOString(), by: 'window' }));
         fs.renameSync(`${file}.tmp`, file);
+        journalNote('settings', { changed: 'safety_checks', on: !body.off });
         return { ok: true, off: body.off };
       } catch { return { ok: false }; }
     },
@@ -2558,8 +2844,15 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   return {
     port: server.address().port,
     token,
+    // For launch.js (Nod plan 4.3): keep serving through work when the window closes, and notice a window
+    // that never connected.
+    busy,
+    windowSeen: () => windowSeen,
+    journal,                        // start-up facts from launch.js go into the same journal (Nod plan 4.5)
     close: () => new Promise((resolve) => {
       for (const waiting of awaited.splice(0)) clearTimeout(waiting.timer);
+      clearInterval(busyWatch);
+      if (busyFileWritten) { try { fs.rmSync(falconFile('busy.json'), { force: true }); } catch { /* runs out by itself */ } }
       clearInterval(lineKeeper);
       clearInterval(creditWatch);
       clearInterval(approvalLine);

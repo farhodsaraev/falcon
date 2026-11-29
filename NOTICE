@@ -59,15 +59,24 @@ Falcon files with adapted code. Each file starts with a line in this form:
     falcon-agent/skills-windows/files/keepout.psm1
     falcon-agent/skills-windows/files/trash.ps1
     installer/install.ps1
+    installer/tray.ps1
+    scripts/quality-check.mjs
+    scripts/quality/cases.mjs
+    scripts/quality/spend.mjs
     scripts/release.mjs
     src/app/failures.js
+    src/app/journal.js
     src/app/redact.js
     src/app/repair.js
+    src/app/report.js
     src/app/server.js
+    src/app/systemca.js
     src/app/updater.js
+    src/app/watchdog.mjs
     test/keepout.test.js
     ui/bridge.js
     ui/chats.js
+    ui/errors.js
     ui/lib/card.js
     ui/lib/draft.js
     ui/lib/follow.js

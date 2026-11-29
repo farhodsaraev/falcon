@@ -1,4 +1,4 @@
-// Adapted from Nod src/shared/model-quota.ts (Apache-2.0); changed: only the idea of modelFailureReason() (take the provider's own sentence for a details line), rewritten for the engine's error shapes.
+// Adapted from Nod src/shared/model-quota.ts (Apache-2.0); changed: only the idea of modelFailureReason() (take the provider's own sentence for a details line), rewritten for the engine's error shapes. Also adapted from Nod src/ports/failure-log.ts and src/server/failure-log.ts (Apache-2.0); changed: a sink set once (setFailureSink, Falcon's journal) instead of AsyncLocalStorage, no console line, a short masked message kept, and logRepeatedFailure takes the time for checks.
 // Why an AI request failed, in plain words. The engine passes on the AI service's error ({ type, code,
 // message } and an HTTP status); each kind gets one sentence in English and Russian, plus a short masked
 // "Details" line. The sentences never name the engine.
@@ -79,4 +79,50 @@ export function failureDetails(err, hide = (t) => t) {
   const parts = [err.status ? `HTTP ${err.status}` : '', err.code || err.type || '', sentence].filter(Boolean);
   const line = hide(parts.join(' · '));
   return line.length > 200 ? `${line.slice(0, 197)}...` : line;
+}
+
+// ---- The failure log (Nod plan 4.5): silent failures become journal facts ----
+// A failure that is caught and passed over leaves one fact in the journal: what failed (`event`), the error's
+// name, code, status and a short masked message, and a small context of facts. No chat text belongs here.
+let failureSink = null;
+
+/** Where failures go (the journal's record function), or null for nowhere. Returns the one it replaced. */
+export function setFailureSink(sink) {
+  const before = failureSink;
+  failureSink = typeof sink === 'function' ? sink : null;
+  return before;
+}
+
+const field = (value) => (typeof value === 'string' || typeof value === 'number' ? String(value).slice(0, 64) : undefined);
+const httpStatus = (value) => (Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined);
+
+/** Writes one failure fact. Never throws. */
+export function logFailure(event, error, context) {
+  try {
+    if (!failureSink) return;
+    const { name, code, statusCode, status, message } = (error && typeof error === 'object') ? error : {};
+    const text = typeof message === 'string' ? message : (typeof error === 'string' ? error : '');
+    failureSink('failure', {
+      what: String(event || 'unknown').slice(0, 64),
+      error: {
+        name: field(name), code: field(code), status: httpStatus(status) ?? httpStatus(statusCode),
+        message: text ? text.replace(/\s+/g, ' ').slice(0, 300) : undefined,
+      },
+      ...(context && typeof context === 'object' ? { context } : {}),
+    });
+  } catch { /* the log never breaks the work */ }
+}
+
+const repeats = new Map();
+const REPEAT_MS = 600_000;
+
+/** Like logFailure, but at most once per 10 minutes for the same event and key, with how many times it happened. */
+export function logRepeatedFailure(event, key, error, context, now = Date.now()) {
+  const id = `${event}:${key}`.slice(0, 300);
+  const seen = repeats.get(id);
+  if (seen && now - seen.at < REPEAT_MS) { seen.count += 1; return; }
+  repeats.delete(id);
+  repeats.set(id, { at: now, count: 0 });
+  if (repeats.size > 200) repeats.delete(repeats.keys().next().value);
+  logFailure(event, error, { ...(context || {}), count: (seen?.count ?? 0) + 1 });
 }

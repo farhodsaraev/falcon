@@ -306,6 +306,8 @@ kbd { font: 11px/1 Consolas, "Cascadia Mono", monospace; color: var(--text); bor
 .safety-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); text-align: left; }
 .safety-box .check { margin-top: 0; color: var(--text); }
 .safety-box .panel-text { margin: 4px 0 0 26px; }
+.report-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); text-align: left; }
+.report-sections { margin: 6px 0 8px 18px; padding: 0; font-size: 13px; color: var(--muted, inherit); }
 .card-text {
   margin: 0; font: 13px/1.45 Consolas, "Cascadia Mono", monospace; overflow-wrap: anywhere;
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px;

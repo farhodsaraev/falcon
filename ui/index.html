@@ -298,6 +298,14 @@
         </div>
         <p id="chrome-message" class="message" role="status"></p>
       </div>
+
+      <!-- The icon by the clock holds Windows awake (tray.ps1, from awake.json); shown on Windows only. -->
+      <div id="awake-box" class="panel" hidden>
+        <p class="panel-title">Stay awake</p>
+        <label class="check"><input id="awake-on" type="checkbox"><span>Keep this PC awake while plugged in</span></label>
+        <p class="panel-text">So Telegram replies and the morning briefing still arrive while you are away. Closing the lid still puts the PC to sleep.</p>
+        <p id="awake-message" class="message" role="status"></p>
+      </div>
     </div>
 
     <div class="tab-body" data-tab="briefing" hidden>
@@ -360,6 +368,22 @@
           <label class="check"><input id="gate-on" type="checkbox" checked><span>Safety checks</span></label>
           <p class="panel-text">Falcon asks before he sends, deletes or presses Enter for you; turn this off only if the checks block everything, and turn it back on soon.</p>
           <p id="gate-message" class="message" role="status"></p>
+        </div>
+        <div class="report-box">
+          <p class="panel-text"><b>Something not working?</b> Save a problem report and send it to the person who set Falcon up.</p>
+          <div class="row tight">
+            <button id="report-open" class="ghost">Save a problem report…</button>
+            <button id="log-show" class="ghost">Show the log</button>
+          </div>
+          <div id="report-confirm" hidden>
+            <p class="panel-text">The report holds no conversations. Keys, passwords, e-mail addresses and card numbers are hidden. It contains:</p>
+            <ul id="report-sections" class="report-sections" aria-label="What the problem report contains"></ul>
+            <div class="row tight">
+              <button id="report-cancel" class="ghost">Cancel</button>
+              <button id="report-go" class="primary">Save on the Desktop</button>
+            </div>
+          </div>
+          <p id="report-message" class="message" role="status"></p>
         </div>
         <p id="about-speed" class="panel-text legal"></p>
         <p class="panel-text legal">Version <span id="about-version">0.1</span>. Your keys, notes and conversations stay on this computer; requests are sent to the AI provider whose key you entered. Built on open-source components; their licences are included with the installation.</p>

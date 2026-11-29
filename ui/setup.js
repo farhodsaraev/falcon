@@ -1,6 +1,7 @@
 // The first screens: the key (or ChatGPT sign-in) and its live set-up progress, then the Introduction.
 // Also the key helper that Settings uses for a new key.
 import { falcon } from './bridge.js';
+import { prefs } from './lib/prefs.js';
 import { $, state, address, greeting, note, reachError, withButton } from './state.js';
 import { showScreen } from './app.js';
 
@@ -8,14 +9,26 @@ import { showScreen } from './app.js';
 // A key tells whose it is (OpenAI, Anthropic, OpenRouter) but not which model, so the user picks one.
 // On the first screen the tested model is simply used (`choose` false): a newcomer should not have to
 // pick an AI model. The choice is offered later, in Settings.
+// What copying adds around a key goes: spaces and line breaks, wrapping quotes, a leading "Bearer ". The server
+// does the same (normaliseKey) and names a cut-off key or one for another box (keyProblem), live, as it is pasted.
+export function cleanKey(raw) {
+  let key = String(raw ?? '').replace(/[\s ​-‍⁠﻿]+/g, ' ').trim();
+  for (let i = 0; i < 3; i++) {
+    const before = key;
+    key = key.replace(/^bearer\s+/i, '').replace(/^(["'`“”‘’])(.*)(["'`“”‘’])$/s, '$2').trim();
+    if (key === before) break;
+  }
+  return key.replace(/ /g, '');
+}
 function keyHelper(inputId, kindId, modelsId, choose = true) {
   let timer = null;
   let latest = 0;
   const clear = () => { $(modelsId).hidden = true; $(modelsId).replaceChildren(); };
   async function inspect() {
-    const key = $(inputId).value.trim();
+    const key = cleanKey($(inputId).value);
+    if (key !== $(inputId).value) $(inputId).value = key;
     const mine = ++latest;
-    if (key.length < 20) { clear(); return note(kindId, ''); }
+    if (key.length < 8) { clear(); return note(kindId, ''); }
     note(kindId, 'Looking at the key', 'working');
     let info;
     try { info = await falcon.inspectKey(key); } catch (error) { info = { ok: false, error: reachError(error, 'Falcon could not be reached.') }; }
@@ -63,8 +76,8 @@ export function setMessage(text, kind = '') {
 // The steps are ticked off as they finish and a bar fills towards the usual end; the real lines are one press away.
 export const setupLog = {
   lines: [], started: 0, clock: 0, until: 0, showLines: false,
-  start() {
-    this.lines = []; this.started = Date.now(); this.until = 0; this.showLines = false;
+  start(since = Date.now()) {
+    this.lines = []; this.started = since; this.until = 0; this.showLines = false;
     $('setup-log-lines').textContent = ''; $('setup-log').hidden = true;
     $('setup-log-toggle').textContent = 'Show details';
     for (const li of document.querySelectorAll('#setup-steps li')) li.className = '';
@@ -77,7 +90,7 @@ export const setupLog = {
       const left = this.until ? Math.round((this.until - Date.now()) / 1000) : null;
       const about = left === null ? '' : left > 90 ? `about ${Math.round(left / 60)} minutes left` : left > 30 ? 'about a minute left'
         : left > -20 ? 'almost done' : 'taking a little longer than usual';
-      $('setup-log-time').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} so far${about ? `, ${about}` : ''}. Please keep this window open.`;
+      $('setup-log-time').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} so far${about ? `, ${about}` : ''}. If you close this window, setup carries on; open Falcon again to see it.`;
       // The bar never quite reaches the end before Falcon is ready, and never goes backwards.
       if (left !== null) {
         const done = Math.min(0.96, s / Math.max(1, s + Math.max(left, 15)));
@@ -123,6 +136,34 @@ $('setup-log-toggle').addEventListener('click', () => {
   $('setup-log-toggle').textContent = setupLog.showLines ? 'Hide details' : 'Show details';
 });
 
+// ---- Setup that survives a closed window ----
+// The server keeps setting up when the window is closed. A window opened meanwhile continues here, from the
+// last step the server reported (GET /api/state), and learns the end from the live feed.
+let ownSetup = false;      // this window pressed Start, so the reply to that press says how it ended
+let resumed = false;
+const startButtons = () => [$('setup-start'), $('setup-chatgpt-start')];
+export function resumeSetup(s) {
+  if (!s) return;
+  if (!s.running) return setMessage(`${s.error || 'Setup did not finish.'} Check the internet connection and the key, then press Start again.`, 'bad');
+  resumed = true;
+  for (const b of startButtons()) b.disabled = true;
+  $('screen-setup').querySelector('.orb').dataset.state = 'thinking';
+  const now = s.now || Date.now();
+  setupLog.start(Date.now() - Math.max(0, now - (s.startedAt || now)));
+  setMessage((s.text || 'Setting up').replace(/…$/, ''), 'working');
+  if (s.step) setupLog.step(s.step);
+  if (s.left) setupLog.eta(s.left - Math.round((now - (s.at || now)) / 1000));
+}
+export function setupFinished(r) {
+  if (ownSetup || !resumed) return;
+  resumed = false;
+  for (const b of startButtons()) b.disabled = false;
+  $('screen-setup').querySelector('.orb').dataset.state = 'idle';
+  if (r.ok) { setupLog.finish(); return enterFalcon(); }
+  setMessage(`${r.error || 'Something went wrong.'} Check the internet connection and the key, then press Start again.`, 'bad');
+  setupLog.fail(r.detail);
+}
+
 // ---- First launch ----
 async function runSetup(chatgpt) {
   const key = $('setup-key').value.trim();
@@ -134,13 +175,17 @@ async function runSetup(chatgpt) {
   await withButton($(chatgpt ? 'setup-chatgpt-start' : 'setup-start'), async () => {
     setMessage('Starting', 'working');
     setupLog.start();
+    ownSetup = true;
     try {
       const result = await falcon.setup(chatgpt ? '' : key, true, setupKey.model(), chatgpt);
+      ownSetup = false;
       if (result.ok) { setupLog.finish(); $('setup-key').value = ''; return enterFalcon(); }
       setMessage(`${result.error || 'Something went wrong.'} Check the internet connection and the key, then press Start again.`, 'bad');
       setupLog.fail(result.detail);
       return;
     } catch (error) {
+      // The reply was lost, but the server may still be setting up: its end still arrives on the live feed.
+      ownSetup = false; resumed = true;
       setMessage(reachError(error, 'Setup was interrupted. Please press Start again.'), 'bad');
     }
     setupLog.stop();
@@ -171,10 +216,22 @@ export function applyProfile(profile) {
   $('about-callme').textContent = state.callMe;
 }
 
+// The Introduction draft stays on this PC until it is saved, so closing the window does not lose it
+// (prefs wraps every storage use in try/catch).
+const INTRO_DRAFT = 'falcon-intro-draft';
+const pickCall = (call) => document.querySelectorAll('[data-call]').forEach((c) => c.classList.toggle('on', c.dataset.call === call));
+const keepIntroDraft = () => prefs.setJSON(INTRO_DRAFT, { name: $('intro-name').value, about: $('intro-about').value, call: document.querySelector('[data-call].on')?.dataset.call || 'sir' });
 for (const chip of document.querySelectorAll('[data-call]')) {
-  chip.addEventListener('click', () => {
-    document.querySelectorAll('[data-call]').forEach((c) => c.classList.toggle('on', c === chip));
-  });
+  chip.addEventListener('click', () => { pickCall(chip.dataset.call); keepIntroDraft(); });
+}
+for (const id of ['intro-name', 'intro-about']) $(id).addEventListener('input', keepIntroDraft);
+{
+  const draft = prefs.getJSON(INTRO_DRAFT);
+  if (draft && typeof draft === 'object') {
+    if (typeof draft.name === 'string') $('intro-name').value = draft.name.slice(0, 60);
+    if (typeof draft.about === 'string') $('intro-about').value = draft.about.slice(0, 400);
+    if (document.querySelector(`[data-call="${CSS.escape(String(draft.call || ''))}"]`)) pickCall(draft.call);
+  }
 }
 
 async function saveIntro(skipped) {
@@ -186,6 +243,7 @@ async function saveIntro(skipped) {
       const saved = await falcon.saveProfile(skipped ? { skipped: true }
         : { name, callMe: choice === 'name' ? name : choice, about: $('intro-about').value });
       applyProfile(saved);
+      prefs.remove(INTRO_DRAFT);
       showScreen('main');
       // His first words refer to what he was just told. Written here, at once: asking the AI for them made a new
       // owner watch him "think" for a minute or more while the engine was still settling after setup.

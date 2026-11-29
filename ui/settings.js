@@ -233,6 +233,35 @@ $('gate-on').addEventListener('change', async () => {
   $('gate-on').disabled = false;
 });
 
+// ---- Problem report and log (Settings > About): the sections are listed before anything is saved ----
+$('report-open').addEventListener('click', () => withButton($('report-open'), async () => {
+  try {
+    const { sections } = await falcon.reportSections();
+    $('report-sections').replaceChildren(...sections.map((s) => { const li = document.createElement('li'); li.textContent = s.label; return li; }));
+    $('report-confirm').hidden = false;
+    note('report-message', '');
+    $('report-go').focus();
+  } catch (error) { note('report-message', reachError(error), 'bad'); }
+}));
+$('report-cancel').addEventListener('click', () => { $('report-confirm').hidden = true; });
+$('report-go').addEventListener('click', () => withButton($('report-go'), async () => {
+  note('report-message', 'Saving the report. This can take a minute…');
+  try {
+    const r = await falcon.saveReport();
+    if (!r.ok) return note('report-message', r.error || 'The report could not be saved. Please try again.', 'bad');
+    $('report-confirm').hidden = true;
+    note('report-message', `Saved on your Desktop as "${r.name}", ${address()}. Please send this file to the person who set Falcon up.`, 'ok');
+    falcon.openFile(r.path, true).catch(() => {});
+  } catch (error) { note('report-message', reachError(error), 'bad'); }
+}));
+$('log-show').addEventListener('click', () => withButton($('log-show'), async () => {
+  try {
+    const r = await falcon.showLog();
+    if (!r.ok) return note('report-message', r.error, 'bad');
+    await falcon.openFile(r.path, true);
+  } catch (error) { note('report-message', reachError(error), 'bad'); }
+}));
+
 $('about-intro').addEventListener('click', () => showScreen('intro'));
 // Quit: stops Falcon's window and his background part. His engine keeps running for Telegram and briefings.
 $('about-quit').addEventListener('click', async () => {
