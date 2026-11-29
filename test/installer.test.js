@@ -364,7 +364,8 @@ winTest('the tray\'s Windows calls compile, and a power request can be made, hel
 });
 
 test('the install test runs nightly, passes -AllowAdmin, pins every action and keeps the logs of a failure', () => {
-  const text = fs.readFileSync(WORKFLOW, 'utf8');
+  // Git on Windows may check the file out with CRLF line endings.
+  const text = fs.readFileSync(WORKFLOW, 'utf8').replace(/\r\n/g, '\n');
   assert.match(text, /schedule:\n\s+- cron: '[^']+'/);
   assert.match(text, /concurrency:\n\s+group: install-test-\$\{\{ github\.event_name \}\}-\$\{\{ github\.ref \}\}\n\s+cancel-in-progress: \$\{\{ github\.event_name == 'push' \}\}/);
   assert.match(text, /paths-ignore:\n\s+- 'docs\/\*\*'\n\s+- 'README\.md'\n\s+schedule:/, 'only docs/** and README.md are ignored');
