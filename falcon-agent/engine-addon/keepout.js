@@ -94,10 +94,14 @@ function nameProblem(name) {
   return '';
 }
 
-function check(target, home, extra) {
+// Falcon's, the engine's and the browsers' folders, and the owner's keep-out folders.
+function folderProblem(target, home, extra) {
   for (const { dir, why } of roots(home)) if (inside(dir, target)) return why;
   for (const dir of extra) if (dir && inside(dir, target)) return WHY.owner;
-  // Every part of the path after the drive or root: a hidden folder hides what is in it.
+  return '';
+}
+// Every part of the path after the drive or root: a hidden folder hides what is in it.
+function partProblem(target) {
   for (const part of target.slice(path.parse(target).root.length).split(/[\\/]+/)) {
     const why = nameProblem(part);
     if (why) return why;
@@ -116,11 +120,18 @@ export function keepOut(filePath, { home = os.homedir(), extra = [] } = {}) {
   const real = realPath(written);
   const homes = [...new Set([path.resolve(home), realPath(home)])];
   const extras = [...new Set((Array.isArray(extra) ? extra : [extra]).filter(Boolean).flatMap((dir) => [path.resolve(String(dir)), realPath(String(dir))]))];
-  for (const target of new Set([written, real])) {
+  // The folders first, for every spelling of the path and of the home folder (a short name such as
+  // RUNNER~1 and its long form), so the reason names the folder, not only a hidden name in it.
+  const targets = [...new Set([written, real])];
+  for (const target of targets) {
     for (const h of homes) {
-      const why = check(target, h, extras);
+      const why = folderProblem(target, h, extras);
       if (why) return { blocked: true, why };
     }
+  }
+  for (const target of targets) {
+    const why = partProblem(target);
+    if (why) return { blocked: true, why };
   }
   return { blocked: false, why: '' };
 }

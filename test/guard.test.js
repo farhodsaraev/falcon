@@ -283,9 +283,11 @@ test('guard: keep-out paths apply to read, write, edit and apply_patch', () => {
   assert.ok(calls.every(([, home]) => home === HOME));
 });
 
-test('guard: the add-on carries the files skill\'s keep-out rule byte for byte', () => {
+test('guard: the add-on carries the files skill\'s keep-out rule unchanged', () => {
   const root = path.join(import.meta.dirname, '..', 'falcon-agent');
-  assert.ok(fs.readFileSync(path.join(root, 'engine-addon', 'keepout.js')).equals(fs.readFileSync(path.join(root, 'skills-common', 'keepout.mjs'))),
+  // Git may give the .js and .mjs copies different line endings on Windows; the code itself must be identical.
+  const text = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(text(path.join(root, 'engine-addon', 'keepout.js')), text(path.join(root, 'skills-common', 'keepout.mjs')),
     'copy falcon-agent/skills-common/keepout.mjs to falcon-agent/engine-addon/keepout.js');
 });
 

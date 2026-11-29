@@ -84,9 +84,13 @@ function Get-KeepOutRoots([string]$HomeDir) {
   return $list
 }
 
-function Get-PathReason([string]$Target, [string]$HomeDir, [string[]]$Extra) {
+function Get-FolderReason([string]$Target, [string]$HomeDir, [string[]]$Extra) {
   foreach ($r in (Get-KeepOutRoots $HomeDir)) { if (Test-Inside $r.dir $Target) { return $r.why } }
   foreach ($dir in $Extra) { if ($dir -and (Test-Inside $dir $Target)) { return $script:Why.owner } }
+  return ""
+}
+
+function Get-PartReason([string]$Target) {
   $root = [IO.Path]::GetPathRoot($Target)
   foreach ($part in $Target.Substring($root.Length).Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)) {
     $why = Get-NameReason $part
@@ -103,11 +107,18 @@ function Get-KeepOutReason {
   $real = Resolve-KeepOutPath $written
   $homes = @([IO.Path]::GetFullPath($HomeDir), (Resolve-KeepOutPath $HomeDir)) | Select-Object -Unique
   $extras = @($Extra | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_); Resolve-KeepOutPath $_ } | Select-Object -Unique)
-  foreach ($target in (@($written, $real) | Select-Object -Unique)) {
+  # The folders first, for every spelling of the path and of the home folder (a short name such as RUNNER~1
+  # and its long form), so the reason names the folder, not only a hidden name in it.
+  $targets = @($written, $real) | Select-Object -Unique
+  foreach ($target in $targets) {
     foreach ($h in $homes) {
-      $why = Get-PathReason $target $h $extras
+      $why = Get-FolderReason $target $h $extras
       if ($why) { return $why }
     }
+  }
+  foreach ($target in $targets) {
+    $why = Get-PartReason $target
+    if ($why) { return $why }
   }
   # Best effort: the Windows hidden or system mark on the file or folder itself.
   try {
