@@ -45,7 +45,7 @@ const engine = {
       return new Response(JSON.stringify({ data: [{ id: 'gpt-6.1-terra' }, { id: 'gpt-6-luna' }, { id: 'gpt-4o' }] }), { status: 200 });
     }
     if (host === 'api.anthropic.com') throw new Error('offline');
-    if (String(url).includes('api.telegram.org')) {
+    if (host === 'api.telegram.org') {
       calls.push(['telegram', String(url).split('/').pop()]);
       if (String(url).includes('/getMe')) return new Response(JSON.stringify(String(url).includes('bot123456789:') ? { ok: true, result: { id: 123456789, is_bot: true, first_name: 'Falcon', username: 'my_falcon_bot' } } : { ok: false }), { status: String(url).includes('bot123456789:') ? 200 : 401 });
       return new Response(JSON.stringify({ ok: true, result: { url: '' } }));
@@ -832,7 +832,7 @@ test('a key for another box or service, or a cut-off one, gets a plain hint', ()
   assert.match(keyProblem('sk-proj-abcdefghijklmnopqrstuvwxyz012345', 'search'), /AI key/);
   assert.match(keyProblem('123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQx'), /Telegram bot token/);
   for (const [k, name] of [['gsk_abcdefghijklmnopqrstuvwx', 'Groq'], ['hf_abcdefghijklmnopqrstuvwx', 'Hugging Face'], ['xai-abcdefghijklmnopqrstuvwx', 'xAI']]) {
-    assert.match(keyProblem(k), new RegExp(`${name} key\. Falcon does not support`));
+    assert.ok(keyProblem(k).includes(`${name} key. Falcon does not support`), keyProblem(k));
   }
   assert.match(keyProblem('sk-or-v1-abc'), /cut off/);
   assert.match(keyProblem('sk-ant-12'), /cut off/);

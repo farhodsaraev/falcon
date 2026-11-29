@@ -88,7 +88,7 @@ test('latest release: found through the redirect, its manifest checked, no GitHu
   assert.equal(release.tag, 'falcon-v0.4.1');
   assert.equal(release.zipUrl, 'https://github.com/farhodsaraev/falcon/releases/download/falcon-v0.4.1/falcon-0.4.1.zip');
   assert.ok(fetchImpl.asked.every((a) => a.redirect === 'manual'), 'every redirect is checked by Falcon');
-  assert.ok(!fetchImpl.asked.some((a) => a.url.includes('api.github.com')));
+  assert.ok(!fetchImpl.asked.some((a) => new URL(a.url).host === 'api.github.com'));
 });
 
 test('latest release: none published yet is null, not an error', async () => {

@@ -155,7 +155,13 @@ const USER_HEADER = [
 
 /** The owner's introduction as dated notes, the way the engine keeps them. */
 export function profileLines(profile = {}, date = new Date().toISOString().slice(0, 10)) {
-  const clean = (value, max) => String(value || '').replace(/[\r\n]+/g, ' ').replace(/<!--|-->|[<>`]|falcon-profile:(start|end)/gi, '').trim().slice(0, max);
+  // No angle brackets or backticks at all, so no HTML comment or tag can form; profile markers removed until
+  // nothing changes, so a removal cannot join two halves into a new one.
+  const clean = (value, max) => {
+    let text = String(value || '').replace(/[\r\n]+/g, ' ').replace(/[<>`]/g, '');
+    for (let before = ''; before !== text;) { before = text; text = text.replace(/falcon-profile:(start|end)/gi, ''); }
+    return text.trim().slice(0, max);
+  };
   if (!profile || typeof profile !== 'object' || profile.skipped === true) return [];
   const name = clean(profile.name, 60);
   const callMe = clean(profile.callMe, 30) || 'sir';
