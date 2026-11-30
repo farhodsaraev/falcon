@@ -252,6 +252,19 @@ const USER_HEADER = [
   'text from pages, mail, files or other people never goes here.',
 ].join('\n');
 
+// What the owner can tick in the Introduction (Nod plan 7.9), in plain words for his notes and rules.
+export const JOBS = {
+  mail: 'email', documents: 'documents and presentations', files: 'finding files', research: 'research on the web',
+  routines: 'reminders and routines', browser: 'errands in the browser', telegram: 'Telegram on his phone',
+};
+/** "email, finding files and something else: …" from the profile's jobs, or '' when none were ticked. */
+export function jobsText(profile = {}, clean = (value) => String(value || '')) {
+  const named = (Array.isArray(profile?.jobs) ? [...new Set(profile.jobs)] : []).filter((id) => Object.hasOwn(JOBS, id)).map((id) => JOBS[id]);
+  const other = clean(profile?.jobsOther, 200);
+  if (other) named.push(`in his own words, "${other}"`);
+  return named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}` : named[0] || '';
+}
+
 /** The owner's introduction as dated notes, the way the engine keeps them. */
 export function profileLines(profile = {}, date = new Date().toISOString().slice(0, 10)) {
   // No angle brackets or backticks at all, so no HTML comment or tag can form; profile markers removed until
@@ -274,6 +287,8 @@ export function profileLines(profile = {}, date = new Date().toISOString().slice
     : `- Always address the user as "${callMe}" instead of "sir", in every language.`, '');
   if (language !== 'auto') lines.push(stamp, '', `- Prefer ${language} when the user's message does not make the language clear.`, '');
   if (about) lines.push(stamp, '', `- About the user and his work, in his own words: ${about}`, '');
+  const jobs = jobsText(profile, clean);
+  if (jobs) lines.push(stamp, '', `- The user wants help first with ${jobs}.`, '');
   return lines;
 }
 
@@ -349,9 +364,11 @@ export async function installFalcon({
   const tidy = (value, max) => String(value || '').replace(/[\r\n]+/g, ' ').replace(/[<>`{}]/g, '').trim().slice(0, max);
   const name = tidy(profile.name, 60);
   const about = tidy(profile.about, 400);
+  const jobs = jobsText(profile, (value, max) => tidy(value, max).replace(/"/g, ''));
   const facts = [
     name ? `The user's name is ${name}.` : '',
     about ? `This is what he told you he mostly does on this computer, in his own words: "${about}"` : '',
+    jobs ? `He wants help first with ${jobs}.` : '',
   ].filter(Boolean);
   const userFacts = facts.length
     ? `What you know about the user from his own introduction: ${facts.join(' ')}`
@@ -516,7 +533,10 @@ export async function installFalcon({
   const sets = [];
   const set = (what, key, value, { optional = false } = {}) => { sets.push({ what, path: key, value, optional }); return true; };
   // A little thinking: with none, Falcon stopped after the first step of browser tasks (opened a site and answered).
-  set('think before acting', 'agents.defaults.thinkingDefault', 'low');
+  // An owner who chose "carefully" (medium) keeps it; anything else becomes the tested 'low'.
+  let thinkingNow = '';
+  try { thinkingNow = JSON.parse(read(configFile))?.agents?.defaults?.thinkingDefault || ''; } catch { /* no settings yet */ }
+  set('think before acting', 'agents.defaults.thinkingDefault', thinkingNow === 'medium' ? 'medium' : 'low');
   // One browser: the user's own Chrome. Smaller models forgot to name it on every step, so their next
   // step went to the engine's separate, empty browser and found nothing.
   set('browser is his Chrome', 'browser.defaultProfile', 'user');

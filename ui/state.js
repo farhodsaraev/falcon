@@ -14,6 +14,7 @@ export const state = {
   voiceReady: false,      // an OpenAI key for the live voice is saved
   liveVoice: prefs.get('falcon-live-voice') !== 'off',   // use the live voice whenever an OpenAI key is saved
   mindName: prefs.get('falcon-mind', '') || '',          // the AI Falcon thinks with, as last seen
+  health: null,           // the AI's last health from the server: { label, state, reason, text, fix }
   chromeKnown: prefs.get('falcon-chrome') === 'yes',     // the owner's Chrome answered the last check
   lastRussian: false,     // the owner last wrote or spoke in Russian
   stopChat: null,         // stops the request under way (the Stop button)

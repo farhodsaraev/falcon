@@ -4,9 +4,9 @@ import { falcon, onUnauthorized } from './bridge.js';
 import { prefs } from './lib/prefs.js';
 import { $, state, chats, voiceOn, note, alertLine } from './state.js';
 import { follow } from './scroll.js';
-import { refreshConnections, refreshMind, showMind, checkUpdateOnce, refreshSearch } from './settings.js';
+import { refreshConnections, showMind, showHealth, checkUpdateOnce, refreshSearch } from './settings.js';
 import { refreshDots, applyCache } from './connections.js';
-import { setupLog, setMessage, checkChatgpt, enterFalcon, resumeSetup, setupFinished } from './setup.js';
+import { checkChatgpt, enterFalcon, resumeSetup, setupEvent, setupOpened } from './setup.js';
 import { refreshAbilities, refreshSlowAbilities, refreshLearnedCount, showLearnedCount, showRepairState, showToday, setWide } from './steps.js';
 import { showMedia } from './media.js';
 import { renderChats } from './chatlist.js';
@@ -30,9 +30,11 @@ export function showScreen(name) {
   $('more').hidden = name !== 'main';
   document.body.classList.toggle('on-main', name === 'main');
   for (const side of document.querySelectorAll('.side')) side.hidden = name !== 'main';
-  if (name === 'main') { growBox(); if (!cardWaiting()) $('ask-text').focus(); refreshVoice(); refreshMainScreen(); showShortcut(); refreshMind(); }
+  if (name === 'main') { growBox(); if (!cardWaiting()) $('ask-text').focus(); refreshVoice(); refreshMainScreen(); showShortcut(); }
+  showMind();   // the chip, and the AI's Fix banner on the main and Settings screens only
   if (name !== 'main' && voiceOn()) state.voice.stop();
   if (name === 'connections') refreshConnections();
+  if (name === 'setup') setupOpened();   // the engine starts installing at once, while the owner reads
 }
 
 // One connections check per visit serves both the title-bar dots and the abilities. The checks that ask
@@ -97,6 +99,8 @@ falcon.listen({
   approval: addApproval,
   'approval-done': (done) => removeApproval(done),
   cache: applyCache,
+  // The AI's health, checked by the server after each change (and resent when the feed opens again).
+  model: showHealth,
   media: showMedia,
   // A program in something he learned waits for the user's yes (Settings > Learned).
   learned: showLearnedCount,
@@ -110,16 +114,16 @@ falcon.listen({
     $('reply').textContent = text;
     follow.newAnswer();
   },
-  setup: (progress) => {
-    if (progress.finished) return setupFinished(progress);
-    if (progress.detail) return setupLog.add(progress.detail);
-    setMessage(progress.text.replace(/…$/, ''), 'working');
-    if (progress.step) setupLog.step(progress.step);
-    setupLog.eta(progress.left);
-  },
+  setup: setupEvent,
 }, {
   // The feed is open again (the server resends pending approvals and panel values by itself).
   open: () => { falcon.state().then(applyServerState).catch(() => {}); },
+});
+
+// Back in the window: the AI is checked again, once (the server answers from memory if it checked just now).
+window.addEventListener('focus', () => {
+  if ($('screen-main').hidden && $('screen-connections').hidden) return;
+  falcon.checkModel().then(showHealth).catch(() => {});
 });
 
 // ---- Start ----

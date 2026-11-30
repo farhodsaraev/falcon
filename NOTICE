@@ -74,6 +74,7 @@ Falcon files with adapted code. Each file starts with a line in this form:
     scripts/release.mjs
     src/app/failures.js
     src/app/journal.js
+    src/app/openrouter-signin.js
     src/app/redact.js
     src/app/repair.js
     src/app/report.js

@@ -14,7 +14,7 @@
   <header class="bar">
     <span class="brand"><img src="falcon.png" alt="" width="18" height="18">F A L C O N</span>
     <span class="bar-right">
-      <button id="mind" type="button" class="mind" title="The AI Falcon thinks with. Change it in Settings." hidden><i></i><span id="mind-name">…</span></button>
+      <button id="mind" type="button" class="mind" title="The AI Falcon thinks with. Change it in Settings." hidden><i></i><span id="mind-name">…</span><span id="mind-state" class="mind-state" hidden></span></button>
       <span id="status-dots" class="dots" hidden>
         <span id="dot-voice" class="dot" title="Voice: not set up"><i></i>Voice</span>
         <span id="dot-telegram" class="dot" title="Telegram: not connected"><i></i>Telegram</span>
@@ -24,6 +24,7 @@
       <button id="open-connections" class="icon" title="Settings" aria-label="Settings" hidden>⚙</button>
     </span>
   </header>
+  <p id="model-banner" class="model-banner" role="alert" hidden><span id="model-banner-text"></span> <button id="model-fix" type="button" class="ghost small-btn">Fix</button></p>
 
   <!-- Waking up -->
   <section id="screen-loading" class="screen">
@@ -32,33 +33,55 @@
     <p id="loading-detail" class="hint loading-detail" role="status"></p>
   </section>
 
-  <!-- First launch -->
+  <!-- First launch: three plain choices, led by sign-in. The engine installs meanwhile. -->
   <section id="screen-setup" class="screen" hidden>
-    <ol class="stepper" aria-label="Setup steps"><li class="now">Key</li><li>Introduction</li><li>Ready</li></ol>
+    <ol class="stepper" aria-label="Setup steps"><li class="now">Connect</li><li>Introduction</li><li>Ready</li></ol>
     <div class="orb small" data-state="idle"><div class="ring r1"></div><div class="ring r2"></div><div class="core"></div></div>
     <h1>Good day.</h1>
-    <p class="lead">I am Falcon. Paste your AI key and I shall be at your service. It stays on this computer.</p>
-    <label for="setup-key">AI key</label>
-    <input id="setup-key" type="password" placeholder="sk-…" autocomplete="off" spellcheck="false">
-    <p id="setup-key-kind" class="message" role="status"></p>
-    <div id="setup-models" class="models" role="radiogroup" aria-label="Model Falcon thinks with" hidden></div>
-    <p class="hint left-hint">An <b>OpenAI</b> key gives Falcon both his mind and his voice, so one key is enough. No key yet? Create one at <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com/api-keys</a>: sign in, add a payment method, press “Create new secret key”, and copy the line that starts with sk-. Anthropic and OpenRouter keys also work.</p>
-    <!-- Instead of a key: the owner's ChatGPT subscription (Windows only for now) -->
-    <div id="setup-chatgpt" class="chatgpt-option" hidden>
-      <span class="or">or</span>
-      <button id="setup-chatgpt-start" type="button" class="ghost wide">Sign in with ChatGPT</button>
-      <p class="hint left-hint">Uses your ChatGPT Plus or Pro plan instead of a key, within its usage limits. A window opens where you sign in once. Falcon's live voice needs an OpenAI key; without one he speaks with this window's own voice.</p>
+    <p class="lead">I am Falcon, your assistant on this computer.</p>
+    <ul class="points">
+      <li>I open apps, find files and use the browser for you.</li>
+      <li>I write emails, documents and presentations, and ask before I send or delete anything.</li>
+      <li>Talk to me or type. I can answer on Telegram too.</li>
+      <li>I am getting ready in the background while you choose how I think.</li>
+    </ul>
+    <p id="setup-prepare" class="prepare" role="status" hidden></p>
+    <div id="setup-choices" class="big-choices" role="group" aria-label="How Falcon thinks">
+      <button id="setup-chatgpt" type="button" class="big" data-pick="chatgpt" aria-pressed="false" hidden><b>Use my ChatGPT Plus or Pro plan</b><small>Sign in once in your browser. My voice is then this window's own.</small></button>
+      <button type="button" class="big" data-pick="openrouter" aria-pressed="false"><b>Sign in with OpenRouter, pay as you go</b><small>No key to copy. You add credit on their site.</small></button>
+      <button type="button" class="big" data-pick="key" aria-pressed="false"><b>I already have a key</b><small>From OpenAI, OpenRouter or Anthropic.</small></button>
     </div>
+    <details class="which"><summary>Which do I have?</summary><p>A ChatGPT Plus or Pro plan works here. A Claude Pro or Gemini app plan cannot be used: it covers only that company's own app. With neither, OpenRouter is the simplest start.</p></details>
+    <div id="pane-key" class="pane" hidden>
+      <label for="setup-key">AI key</label>
+      <input id="setup-key" type="password" placeholder="sk-…" autocomplete="off" spellcheck="false">
+      <p id="setup-key-kind" class="message" role="status"></p>
+      <div id="setup-models" class="models" role="radiogroup" aria-label="Model Falcon thinks with" hidden></div>
+      <p class="hint left-hint">No key yet? Get one:</p>
+      <details class="getkey"><summary>OpenAI <small>thinking and voice in one key</small></summary><ol><li>Open <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com/api-keys</a> and sign in.</li><li>Add a payment method under Billing.</li><li>Press “Create new secret key” and copy the line that starts with sk-.</li></ol></details>
+      <details class="getkey"><summary>OpenRouter</summary><ol><li>Open <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener">openrouter.ai/settings/keys</a> and sign in.</li><li>Add credit under Credits.</li><li>Press “Create key” and copy the line that starts with sk-or-.</li></ol></details>
+      <details class="getkey"><summary>Anthropic</summary><ol><li>Open <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com/settings/keys</a> and sign in.</li><li>Add credit under Billing.</li><li>Press “Create Key” and copy the line that starts with sk-ant-.</li></ol></details>
+    </div>
+    <div id="pane-openrouter" class="pane" hidden>
+      <p class="hint left-hint">Your browser opens OpenRouter. Sign in or make an account there, press Authorize, then come back here.</p>
+      <a id="or-link" href="https://openrouter.ai/" target="_blank" rel="noopener" hidden>Open the OpenRouter sign-in page</a>
+      <p id="or-credit" class="hint left-hint" hidden>Your OpenRouter account has no credit yet. <a href="https://openrouter.ai/settings/credits" target="_blank" rel="noopener">Add credit at openrouter.ai</a>, and I carry on by myself once it is there. <button id="or-continue" type="button" class="link">Carry on now</button></p>
+    </div>
+    <div id="pane-chatgpt" class="pane" hidden>
+      <p class="hint left-hint">Your browser opens ChatGPT's sign-in page. Sign in there, then come back here. I think with your plan, within its usage limits. My live voice needs an OpenAI key, so I speak with this window's own voice.</p>
+    </div>
+    <p id="setup-connected" class="connected" hidden><span id="setup-connected-text"></span> <button id="setup-other" type="button" class="link">Use something else</button></p>
     <label class="check">
       <input id="setup-accept" type="checkbox">
       <span>I understand Falcon can open apps, read files, use the browser and run commands on this computer, and that he asks before sending, deleting or running anything unfamiliar.</span>
     </label>
     <p id="setup-message" class="message" role="status"></p>
+    <div id="setup-fail" class="row tight" hidden><button id="setup-fix" type="button" class="ghost">Try again</button><button id="setup-copy" type="button" class="ghost">Copy details</button></div>
     <!-- While setup runs: each step ticked off as it finishes, a bar towards the usual end, the real lines on request -->
     <div id="setup-progress" class="setup-progress" hidden>
       <ol id="setup-steps" class="setup-steps" aria-live="polite">
         <li data-step="engine"><i aria-hidden="true"></i><span>Installing my engine</span><small>the longest part, once</small></li>
-        <li data-step="key"><i aria-hidden="true"></i><span>Connecting your AI key</span></li>
+        <li data-step="key"><i aria-hidden="true"></i><span>Connecting your AI</span></li>
         <li data-step="start"><i aria-hidden="true"></i><span>Starting my engine</span></li>
         <li data-step="manners"><i aria-hidden="true"></i><span>Learning my skills and manners</span></li>
         <li data-step="wake"><i aria-hidden="true"></i><span>Waking up</span></li>
@@ -68,15 +91,18 @@
       <button id="setup-log-toggle" type="button" class="link">Show details</button>
     </div>
     <div id="setup-log" class="setup-log" aria-hidden="true" hidden><pre id="setup-log-lines"></pre></div>
-    <button id="setup-start" class="primary wide">Start</button>
+    <button id="setup-cancel" type="button" class="ghost wide" hidden>Cancel</button>
+    <button id="setup-start" class="primary wide" disabled>Choose one above</button>
+    <p class="hint left-hint">Your files, chats and keys stay on this computer. What you ask goes to the AI company you chose; web pages get only my visits, and Telegram carries only what you send through it.</p>
   </section>
 
-  <!-- Introduction: Falcon learns who he serves -->
+  <!-- Introduction: Falcon learns who he serves, while setup finishes in the background -->
   <section id="screen-intro" class="screen" hidden>
-    <ol class="stepper" aria-label="Setup steps"><li class="done">Key</li><li class="now">Introduction</li><li>Ready</li></ol>
+    <ol class="stepper" aria-label="Setup steps"><li class="done">Connect</li><li class="now">Introduction</li><li>Ready</li></ol>
+    <p id="intro-ready" class="prepare" role="status" hidden><span id="intro-ready-text"></span> <button id="intro-retry" type="button" class="link" hidden>Try again</button></p>
     <div class="orb small" data-state="idle"><div class="ring r1"></div><div class="ring r2"></div><div class="core"></div></div>
     <h1>A moment to get acquainted.</h1>
-    <p class="lead">Three quick questions, so I can serve you properly. I shall remember the answers.</p>
+    <p class="lead">A few quick questions, so I can serve you properly. I shall remember the answers.</p>
     <label for="intro-name">Your name</label>
     <input id="intro-name" type="text" placeholder="For example: Anna" autocomplete="off" maxlength="60">
     <label for="intro-call">How shall I address you?</label>
@@ -86,6 +112,18 @@
       <button type="button" class="chip" data-call="boss">boss</button>
       <button type="button" class="chip" data-call="name">by name</button>
     </div>
+    <label id="intro-jobs-label">What shall I take off your plate first? <span class="optional">(optional, pick any)</span></label>
+    <div class="choices" id="intro-jobs" role="group" aria-labelledby="intro-jobs-label">
+      <button type="button" class="chip" data-job="mail" aria-pressed="false">email</button>
+      <button type="button" class="chip" data-job="documents" aria-pressed="false">documents and presentations</button>
+      <button type="button" class="chip" data-job="files" aria-pressed="false">finding files</button>
+      <button type="button" class="chip" data-job="research" aria-pressed="false">research on the web</button>
+      <button type="button" class="chip" data-job="routines" aria-pressed="false">reminders and routines</button>
+      <button type="button" class="chip" data-job="browser" aria-pressed="false">errands in the browser</button>
+      <button type="button" class="chip" data-job="telegram" aria-pressed="false">Telegram on my phone</button>
+      <button type="button" class="chip" data-job="other" aria-pressed="false" aria-controls="intro-other-box">Something else</button>
+    </div>
+    <div id="intro-other-box" class="reveal" inert><div><input id="intro-other" type="text" maxlength="200" autocomplete="off" aria-label="Something else I can help with" placeholder="For example: keeping my invoices in order"></div></div>
     <label for="intro-about">What do you mostly do on this computer? <span class="optional">(optional)</span></label>
     <textarea id="intro-about" rows="2" maxlength="400" placeholder="For example: I run a small agency; lots of email, presentations and spreadsheets."></textarea>
     <p id="intro-message" class="message" role="status"></p>
@@ -144,11 +182,7 @@
     </div>
     <div id="examples" class="examples" aria-label="Things to try">
       <p class="hint">Things to try</p>
-      <button type="button" class="chip" data-ask="What can you do for me?">What can you do?</button>
-      <button type="button" class="chip" data-ask="Find my latest invoice.">Find my latest invoice</button>
-      <button type="button" class="chip" data-ask="Open my quarterly review presentation and go to slide 5.">Open my presentation, slide 5</button>
-      <button type="button" class="chip" data-ask="What's on my screen right now?">What's on my screen?</button>
-      <button type="button" class="chip" data-ask="Open bbc.com/news and tell me the top headline.">Top news headline</button>
+      <!-- The chips are drawn by starters.js: from his Introduction and his abilities, new each day. -->
     </div>
     <button id="latest" type="button" class="latest" hidden>Back to the latest ↓</button>
     <form id="ask" class="ask" autocomplete="off">
@@ -202,17 +236,20 @@
     <div class="tab-body" data-tab="key">
       <div class="panel">
         <p class="panel-title">Which AI does what</p>
-        <p class="panel-text">Each job uses its own AI. One key can do several jobs.</p>
-        <dl class="jobs">
-          <dt>Everyday work</dt><dd id="job-everyday">…</dd>
-          <dt>Voice</dt><dd id="job-voice">…</dd>
-          <dt>Coding and repairs</dt><dd id="job-coding">…</dd>
-        </dl>
+        <p class="say">When you talk to me, I use <button id="job-everyday" type="button" class="pick" aria-expanded="false" aria-controls="job-everyday-list">…</button>.</p>
+        <div id="job-everyday-list" class="models" role="radiogroup" aria-label="AI I talk with" hidden></div>
+        <p class="say">If it is busy, I try <button id="job-backup" type="button" class="pick" aria-expanded="false" aria-controls="job-backup-list">nothing else</button>.</p>
+        <div id="job-backup-list" class="models" role="radiogroup" aria-label="Backup AI" hidden></div>
+        <p class="say">My morning briefing uses <b id="job-briefing">…</b>.</p>
+        <p class="say">Repairs go through <button id="job-coding" type="button" class="pick" aria-expanded="false" aria-controls="job-coding-choice">…</button>.</p>
         <div id="job-coding-choice" class="models" role="radiogroup" aria-label="AI for coding and repairs" hidden></div>
+        <p class="say">When we talk aloud, I use <b id="job-voice">…</b>.</p>
         <p id="job-message" class="message" role="status"></p>
       </div>
       <div class="panel">
         <p class="panel-title">AI key and model</p>
+        <ul id="keys-list" class="keys" aria-label="Keys I hold"></ul>
+        <p id="keys-message" class="message" role="status"></p>
         <div id="credit-panel" hidden>
           <p id="credit-line" class="panel-text"></p>
           <p class="panel-text">A monthly limit on your OpenRouter key is the only hard stop for spending: it also holds for Telegram and the briefing when this window is closed. <a id="credit-limit-link" href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener">Set a monthly limit on this key at OpenRouter</a>: open the key, choose a limit, and save.</p>
@@ -220,12 +257,13 @@
         <p class="panel-text">Falcon is thinking with <b id="model-now">…</b>. To change the model or the key, paste a key: Falcon recognises whose it is and shows the models it can use. An OpenAI key also gives Falcon his voice. OpenAI and OpenRouter keys also let him search the web. Keys stay on this computer.</p>
         <p class="panel-text">Web search: <b id="web-search-now">…</b></p>
         <div class="row tight">
-          <input id="key-value" type="password" placeholder="sk-…" autocomplete="off" spellcheck="false" aria-label="AI key">
+          <input id="key-value" type="password" placeholder="sk-…" autocomplete="off" spellcheck="false" aria-label="AI key" aria-describedby="key-kind key-message key-unsaved">
           <button id="key-save" class="primary">Save</button>
         </div>
         <p id="key-kind" class="message" role="status"></p>
         <div id="key-models" class="models" role="radiogroup" aria-label="Model Falcon thinks with" hidden></div>
         <p id="key-message" class="message" role="status"></p>
+        <p id="key-unsaved" class="message bad" hidden>You typed a key but have not saved it. Press Save or Enter.</p>
         <div id="chatgpt-box" hidden>
           <p class="panel-text" id="chatgpt-state"></p>
           <div class="row tight">

@@ -56,7 +56,7 @@ test('speed: the window server is ready in under 1.5 s', async () => {
 
 // The window's own files: their total size is kept within 10% of a recorded budget. Raise the budget on
 // purpose (and say why in the commit) when a feature needs it.
-const UI_BUDGET_BYTES = 283000;   // Stage 4 (2026-11-29): setup that resumes, keep-awake switch, problem report, window errors
+const UI_BUDGET_BYTES = 340000;   // Stage 7 (2026-11-30): first-run choices, introduction, starters, AI health chip, key list, OpenRouter sign-in
 test('speed: the window\'s files stay within their size budget', () => {
   const ui = fileURLToPath(new URL('../ui/', import.meta.url));
   let total = 0;

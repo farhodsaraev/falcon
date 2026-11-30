@@ -163,9 +163,6 @@ button.wide { width: 100%; margin-top: 6px; }
 #screen-setup, #screen-intro, #screen-loading { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 
 /* ---- Settings > AI key: which AI does what ---- */
-.jobs { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 8px 0 4px; width: 100%; font-size: 13px; }
-.jobs dt { color: var(--muted); }
-.jobs dd { margin: 0; overflow-wrap: anywhere; }
 
 /* ---- Settings > Learned: what Falcon learned, each with Remove or Bring back ---- */
 .learned { list-style: none; margin: 8px 0 2px; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 6px; }
@@ -194,6 +191,8 @@ button.wide { width: 100%; margin-top: 6px; }
 }
 .chip:hover { border-color: var(--glow); }
 .chip.on { background: var(--glow); border-color: var(--glow); color: #03121c; font-weight: 600; }
+.chip.setup { border-style: dashed; color: var(--muted); }
+.chip-tag { margin-left: 6px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); font-size: 10.5px; color: var(--muted); }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
 .optional { opacity: 0.7; }
 .examples { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; width: 100%; padding-bottom: 12px; flex: none; }
@@ -567,6 +566,24 @@ button.danger-btn:hover { background: rgba(255, 122, 122, 0.1); }
 .mind.working { color: var(--glow); border-color: rgba(79, 216, 255, 0.5); }
 .mind.working i { background: var(--glow); box-shadow: 0 0 8px var(--glow); animation: blink 1s ease-in-out infinite; }
 #more[aria-pressed="true"] { color: var(--glow); }
+.mind[data-health="warn"] i { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
+.mind[data-health="bad"] i { background: var(--bad); box-shadow: 0 0 6px var(--bad); }
+.mind[data-health="unknown"] i { background: var(--muted); box-shadow: none; }
+.mind[data-health="bad"] { border-color: rgba(255, 122, 122, 0.5); }
+.mind-state { color: var(--warn); }
+.mind[data-health="bad"] .mind-state { color: var(--bad); }
+.model-banner { margin: 0; padding: 6px 16px; display: flex; gap: 10px; align-items: center; justify-content: center; font-size: 12.5px; color: var(--bad); background: rgba(255, 122, 122, 0.08); border-bottom: 1px solid rgba(255, 122, 122, 0.3); }
+.model-banner[hidden] { display: none; }
+.say { margin: 0 0 8px; font-size: 13px; line-height: 1.6; }
+.pick { font: inherit; color: var(--glow); background: transparent; border: 0; border-bottom: 1px dashed currentColor; padding: 0; cursor: pointer; }
+.pick[aria-expanded="true"] { border-bottom-style: solid; }
+.models .applies { font-size: 11.5px; color: var(--muted); margin: 2px 0 0; }
+.keys { list-style: none; margin: 0 0 8px; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.keys li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.keys li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.keys li small { color: var(--muted); display: block; }
+.keys li[data-state="ok"] em { color: var(--ok); }
+.keys li em { font-style: normal; color: var(--bad); }
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 /* ---- Live steps while Falcon works, and the line under the answer ---- */
@@ -678,8 +695,33 @@ body.preview::before {
 body.preview { box-shadow: inset 0 0 0 2px var(--warn); }
 
 /* ---- Setup: signing in with ChatGPT instead of a key ---- */
-.chatgpt-option { width: 100%; margin: 6px 0 4px; display: flex; flex-direction: column; align-items: stretch; }
-.chatgpt-option .or { align-self: center; color: var(--muted); font-size: 12px; margin: 2px 0 8px; letter-spacing: 0.08em; text-transform: uppercase; }
+/* ---- First run: plain points, three large choices, the background strip (plan items 7.1, 7.2) ---- */
+.points { align-self: stretch; margin: -8px 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.prepare { align-self: stretch; margin: 0 0 10px; padding: 7px 11px; border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; }
+.prepare .link { margin: 0 0 0 4px; }
+.big-choices { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+button.big { display: block; width: 100%; text-align: left; padding: 11px 14px; border-radius: 10px; cursor: pointer; font: inherit;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+button.big:hover, button.big[aria-pressed="true"] { border-color: var(--glow); }
+button.big[aria-pressed="true"] { background: rgba(79, 216, 255, 0.07); }
+button.big b { display: block; font-size: 14px; font-weight: 600; }
+button.big small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.which, .getkey { align-self: stretch; margin: 8px 0 0; font-size: 12.5px; color: var(--muted); }
+.which summary, .getkey summary { cursor: pointer; }
+.which p { margin: 6px 0 0; line-height: 1.45; }
+.getkey summary { color: var(--text); }
+.getkey summary small { color: var(--muted); }
+.getkey ol { margin: 6px 0 2px; padding-left: 18px; line-height: 1.5; }
+.pane { width: 100%; margin-top: 6px; display: flex; flex-direction: column; }
+.connected { align-self: stretch; margin: 10px 0 0; font-size: 13px; color: var(--ok); }
+.connected .link { margin: 0 0 0 6px; font-size: 12px; }
+#setup-fail { margin-top: 8px; }
+/* "Something else": the field opens below the chips (grid-template-rows reveal, as in the plan's onboarding study). */
+.reveal { display: grid; grid-template-rows: 0fr; width: 100%; transition: grid-template-rows 0.25s ease-out; }
+.reveal.open { grid-template-rows: 1fr; }
+.reveal > div { overflow: hidden; }
+.reveal input { margin-top: 8px; }
+@media (prefers-reduced-motion: reduce) { .reveal { transition: none; } }
 #chatgpt-box { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 
 /* The AI service's own words under a failure, small and quiet. */

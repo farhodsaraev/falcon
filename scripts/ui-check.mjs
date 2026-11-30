@@ -18,6 +18,8 @@ export const STATES = [
   { name: 'fifty-past-chats', query: 'screen=main&preview=wide', width: 1120, chats: 50 },
   { name: 'show-more', query: 'screen=main&preview=worked', width: 1120, wide: true },
   { name: 'voice-listening', query: 'screen=main&preview=voice', width: 520 },
+  { name: 'first-run-choices', query: 'screen=setup', width: 520 },
+  { name: 'introduction', query: 'screen=intro', width: 520 },
 ];
 
 // Generous on purpose: a slow CI computer must pass, a real slowdown or runaway page must not.

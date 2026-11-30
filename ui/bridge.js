@@ -82,9 +82,19 @@ export const falcon = {
   credit: () => call('GET', '/api/credit'),
   saveChats: (chats) => call('POST', '/api/chats', { chats }, { timeoutMs: MINUTE }),
   forgetChat: (id) => call('POST', '/api/chats/forget', { id }, { timeoutMs: MINUTE }),
-  setup: (key, accepted, model, chatgpt = false) => call('POST', '/api/setup', { key, accepted, model, chatgpt }, { timeoutMs: 0 }),
+  // Setup: { key, accepted, model } or { accepted, chatgpt: true } or { accepted, openrouterSignedIn: true }.
+  setup: (choice) => call('POST', '/api/setup', choice, { timeoutMs: 0 }),
+  // The engine installs while the owner reads and signs in: start it, see how far it is, copy a failure's details.
+  prepare: (retry = false) => call('POST', '/api/setup/prepare', { retry }),
+  prepareState: () => call('GET', '/api/setup/prepare'),
+  setupDetails: () => call('GET', '/api/setup/details'),
+  // OpenRouter sign-in in the browser: {ok, url, opened}; then the state every 2 s until done.
+  openrouterSignIn: () => call('POST', '/api/openrouter/signin'),
+  openrouterStatus: () => call('GET', '/api/openrouter/status'),
+  openrouterCancel: () => call('POST', '/api/openrouter/cancel'),
   chatgptStatus: () => call('GET', '/api/chatgpt'),
   chatgptSignIn: () => call('POST', '/api/chatgpt/signin', undefined, { timeoutMs: 0 }),
+  chatgptCancel: () => call('POST', '/api/chatgpt/cancel'),
   chatgptSignOut: () => call('POST', '/api/chatgpt/signout', undefined, { timeoutMs: 2 * MINUTE }),
   inspectKey: (key) => call('POST', '/api/key/inspect', { key }),
   voiceStatus: () => call('GET', '/api/voice'),
@@ -98,7 +108,6 @@ export const falcon = {
     try { error = (await response.json()).error || error; } catch { /* keep the default */ }
     return { ok: false, error };
   },
-  currentModel: () => call('GET', '/api/model', undefined, { timeoutMs: MINUTE }),
   about: () => call('GET', '/api/about'),
   updateStatus: () => call('GET', '/api/update', undefined, { timeoutMs: 2 * MINUTE }),
   update: () => call('POST', '/api/update', undefined, { timeoutMs: 0 }),
@@ -137,6 +146,12 @@ export const falcon = {
   // The Workshop window: a second window, opened with this one's access.
   workshopUrl: (ask = '') => `/workshop#token=${encodeURIComponent(token)}${ask ? `&ask=${encodeURIComponent(ask)}` : ''}`,
   setCodingAi: (provider, model) => call('POST', '/api/ai-jobs', { coding: { provider, model } }, { timeoutMs: 3 * MINUTE }),
+  setEverydayAi: (model) => call('POST', '/api/ai-jobs', { everyday: { model } }, { timeoutMs: 3 * MINUTE }),
+  setBackupAi: (model) => call('POST', '/api/ai-jobs', { backup: { model } }, { timeoutMs: 3 * MINUTE }),
+  // The AI's health (asked again when the window gets the focus back), and the keys Falcon holds.
+  checkModel: () => call('POST', '/api/model/check', undefined, { timeoutMs: 2 * MINUTE }),
+  keys: () => call('GET', '/api/keys', undefined, { timeoutMs: 2 * MINUTE }),
+  removeKey: (provider) => call('POST', '/api/keys/remove', { provider }, { timeoutMs: 5 * MINUTE }),
   removeLearned: (name) => call('POST', '/api/learned/remove', { name }, { timeoutMs: 3 * MINUTE }),
   restoreLearned: (name) => call('POST', '/api/learned/restore', { name }, { timeoutMs: 3 * MINUTE }),
   allowProgram: (name, file) => call('POST', '/api/learned/allow', { name, file }, { timeoutMs: 3 * MINUTE }),

@@ -132,21 +132,37 @@ export function runEngine(args, { input, timeoutMs = 180000, onLine, env } = {})
 /**
  * Runs an engine command in a console window of its own, for the few that need a person at a keyboard (the
  * engine refuses "models auth login" without one), and waits until that window closes. Windows only.
- * @returns {Promise<{ code: number }>}
+ * `signal` (an AbortSignal) ends the whole tree: the console is a grandchild of cmd's "start /wait", so
+ * only a tree kill (taskkill /T /F) closes it and what it started.
+ * @returns {Promise<{ code: number, cancelled?: boolean }>}
  */
-export function runEngineInWindow(args, { title = 'Falcon', timeoutMs = 15 * 60000 } = {}) {
+export function runEngineInWindow(args, { title = 'Falcon', timeoutMs = 15 * 60000, signal } = {}) {
   const engine = findEngine();
   if (!engine || !WINDOWS) return Promise.resolve({ code: -1 });
   if (!args.every((a) => SAFE_ARG.test(a) && !/\s/.test(a)) || !/^[\w .,:()-]{1,60}$/.test(title)) return Promise.resolve({ code: -1 });
+  if (signal?.aborted) return Promise.resolve({ code: -1, cancelled: true });
   const quote = (a) => `"${a}"`;
   // "start /wait" opens a new console and returns when it closes; the title comes first, in quotes.
   const line = ['/d', '/c', 'start', quote(title), '/wait', quote(engine.command), ...engine.prefix.map(quote), ...args].join(' ');
   const child = spawn('cmd.exe', [line], { env: childEnv(engine.pathDirs), windowsVerbatimArguments: true, windowsHide: true });
   return new Promise((resolve) => {
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } resolve({ code: -1 }); }, timeoutMs);
-    child.on('error', () => { clearTimeout(timer); resolve({ code: -1 }); });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ code: code ?? -1 }); });
+    let ended = false;
+    const end = (result) => { if (ended) return; ended = true; clearTimeout(timer); signal?.removeEventListener('abort', cancel); resolve(result); };
+    const cancel = () => { killTree(child); end({ code: -1, cancelled: true }); };
+    const timer = setTimeout(() => { killTree(child); end({ code: -1 }); }, timeoutMs);
+    signal?.addEventListener('abort', cancel, { once: true });
+    child.on('error', () => end({ code: -1 }));
+    child.on('close', (code) => end({ code: code ?? -1 }));
   });
+}
+
+/** Ends a process and every program it started (Windows: taskkill /T /F). Never throws. */
+export function killTree(child) {
+  if (!child?.pid) return;
+  try {
+    if (WINDOWS) spawn('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
+    else child.kill();
+  } catch { /* already gone */ }
 }
 
 /** The engine version to install, as written in Falcon's package.json: only a plain version number. */

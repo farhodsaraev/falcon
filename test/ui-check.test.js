@@ -9,12 +9,12 @@ const present = fs.existsSync(new URL('../scripts/ui-check.mjs', import.meta.url
 const { STATES, BUDGETS, parseDevToolsActivePort, budgetProblems, findEdge, sampleChats, parseArgs } = present ? await import('../scripts/ui-check.mjs') : {};
 const check = present ? test : test.skip;
 
-check('ui-check: covers the seven window states the plan names, each with a unique name', () => {
+check('ui-check: covers the nine window states the plan names, each with a unique name', () => {
   const names = STATES.map((s) => s.name);
-  assert.deepEqual(names, ['empty-chat', 'long-russian-answer', 'approval-cards', 'error-line', 'fifty-past-chats', 'show-more', 'voice-listening']);
+  assert.deepEqual(names, ['empty-chat', 'long-russian-answer', 'approval-cards', 'error-line', 'fifty-past-chats', 'show-more', 'voice-listening', 'first-run-choices', 'introduction']);
   assert.equal(new Set(names).size, names.length);
   for (const s of STATES) {
-    assert.match(s.query, /^screen=main/);
+    assert.match(s.query, /^screen=(main|setup|intro)/);
     assert.ok(s.width >= 320);
   }
   assert.equal(STATES.find((s) => s.name === 'fifty-past-chats').chats, 50);

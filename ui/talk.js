@@ -252,9 +252,11 @@ export async function sendToFalcon(text, shown = text) {
 // Send is a plain button, not the form's submit button: while Falcon works it is Stop, and only a press stops.
 $('ask-send').addEventListener('click', () => { if (state.busy) { if (state.stopChat) state.stopChat(); } else sendToFalcon(box.value.trim()); });
 $('ask').addEventListener('submit', (event) => { event.preventDefault(); if (!state.busy) sendToFalcon(box.value.trim()); });
-for (const chip of document.querySelectorAll('[data-ask]')) {
-  chip.addEventListener('click', () => sendToFalcon(chip.dataset.ask));
-}
+// The suggestions are drawn again each time (starters.js), so one listener serves them all.
+$('examples').addEventListener('click', (event) => {
+  const chip = event.target.closest?.('[data-ask]');
+  if (chip && $('examples').contains(chip)) sendToFalcon(chip.dataset.ask);
+});
 
 // Moves the finished question, answer and cards up into the dimmer history above.
 export function archiveExchange() {

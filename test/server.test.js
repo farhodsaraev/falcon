@@ -244,6 +244,37 @@ test('the introduction is saved for Falcon to read, replaced on change, and cann
   assert.equal(saved.callMe, 'sir');
 });
 
+test('the introduction keeps the jobs he ticked, from the fixed list only, and drops a card number or a key', async () => {
+  const post = async (body) => (await call('POST', '/api/profile', body)).json();
+  const userFile = path.join(tmp, 'USER.md');
+  let r = await post({ name: 'Anna', callMe: 'sir', about: 'I run a shop.', jobs: ['mail', 'files', 'mail', 'rockets', 7], jobsOther: 'my card 4111 1111 1111 1111 please' });
+  assert.equal(r.droppedSecret, true);
+  assert.deepEqual(r.jobs, ['mail', 'files']);
+  let saved = await (await call('GET', '/api/profile')).json();
+  assert.deepEqual(saved.jobs, ['mail', 'files']);
+  assert.equal(saved.jobsOther, '');
+  assert.equal(saved.about, 'I run a shop.', 'the other fields stay');
+  let text = fs.readFileSync(userFile, 'utf8');
+  assert.match(text, /- The user wants help first with email and finding files\./);
+  assert.doesNotMatch(text, /4111/);
+
+  r = await post({ name: 'Anna', callMe: 'sir', jobs: ['research'], jobsOther: 'use sk-proj-abcdefghijklmnopqrstuvwxyz0123 for it' });
+  assert.equal(r.droppedSecret, true);
+  assert.doesNotMatch(fs.readFileSync(path.join(tmp, 'profile.json'), 'utf8'), /sk-proj/);
+
+  r = await post({ name: 'Anna', callMe: 'sir', jobs: ['documents', 'telegram'], jobsOther: `the shop's accounts ${'x'.repeat(300)}` });
+  assert.equal(r.droppedSecret, undefined);
+  saved = await (await call('GET', '/api/profile')).json();
+  assert.equal(saved.jobsOther.length, 200);
+  text = fs.readFileSync(userFile, 'utf8');
+  assert.match(text, /wants help first with documents and presentations, Telegram on his phone and in his own words, "the shop's accounts x/);
+
+  // A save that does not mention the jobs (Settings changing the form of address) keeps them.
+  await post({ name: 'Anna', callMe: 'boss' });
+  saved = await (await call('GET', '/api/profile')).json();
+  assert.deepEqual(saved.jobs, ['documents', 'telegram']);
+});
+
 test('a later key goes in on standard input, never on the command line', async () => {
   calls.length = 0;
   const post = async (body) => (await call('POST', '/api/key', body)).json();

@@ -439,13 +439,16 @@ test('standing rules are clipped to 4,000 characters and the start files stay un
   // The engine's own part of AGENTS.md is about 7,300 characters in 2026.11.5, and USER.md has room for 2,000.
   fs.writeFileSync(path.join(ws, 'AGENTS.md'), `# AGENTS.md\n\n${'Engine default line.\n'.repeat(350)}`);
   const p = paths(ws);
-  fs.writeFileSync(p.profileFile, JSON.stringify({ name: 'Anna', about: 'y'.repeat(400) }));
+  fs.writeFileSync(p.profileFile, JSON.stringify({ name: 'Anna', about: 'y'.repeat(400), jobs: ['mail', 'documents', 'files', 'research', 'routines', 'browser', 'telegram'], jobsOther: 'z'.repeat(200) }));
   fs.writeFileSync(path.join(ws, 'rules.json'), JSON.stringify({ standing: 'Be brief. '.repeat(600) }));
   const said = [];
   await installFalcon({ workspace: ws, skipSettings: true, ...p, log: (line) => said.push(line) });
   const agents = fs.readFileSync(path.join(ws, 'AGENTS.md'), 'utf8');
   const block = agents.slice(agents.indexOf('not enforced in code):'), agents.indexOf('<!-- falcon:end -->'));
   assert.ok(block.length <= 4000 + 40, `the standing block is clipped (${block.length})`);
+  // The help he wants first (Nod plan 7.9), in plain words, in his rules and in USER.md.
+  assert.match(agents, /He wants help first with email, documents and presentations, finding files, research on the web, reminders and routines, errands in the browser, Telegram on his phone and in his own words, "z{200}"\./);
+  assert.match(fs.readFileSync(path.join(ws, 'USER.md'), 'utf8'), /- The user wants help first with email, .*Telegram on his phone and in his own words, "z{200}"\./);
   const { startFilesSize } = await import('../falcon-agent/install-falcon.mjs');
   assert.ok(startFilesSize(ws) <= 52000, `start files total ${startFilesSize(ws)} characters (limit 52,000)`);
   assert.ok(!said.some((l) => /over 52000/.test(l)), 'no size warning');

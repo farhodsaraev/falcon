@@ -28,10 +28,13 @@ import { engineError, failureDetails, failureKind, failureMessage, logFailure, l
 import { createJournal, keyFact } from './journal.js';
 import { desktopFolder, saveReport, REPORT_SECTIONS } from './report.js';
 import { admitMedia, keepCopy, keepFolder, mediaType, newestSince, splitMedia } from './media.js';
+import { createOpenRouterSignin, signInPage } from './openrouter-signin.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const UI_DIR = path.join(root, 'ui');
 const PACK_DIR = path.join(root, 'falcon-agent');
+// What the owner can tick in the Introduction as the help he wants first (Nod plan 7.9).
+const PROFILE_JOBS = ['mail', 'documents', 'files', 'research', 'routines', 'browser', 'telegram'];
 // Which window files are served (Nod plan 2.7): a checked rule instead of a fixed list, so ui/lib/ modules
 // need no change here. Only files inside ui/, of these kinds, with no hidden part and no way out of ui/.
 const UI_TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' };
@@ -300,6 +303,103 @@ export function writeEnvKey(file, name, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${lines.join('\n')}\n`, { mode: 0o600 });
   try { fs.chmodSync(file, 0o600); } catch { /* Windows */ }
+}
+
+/** Removes one value from that file, keeping the other lines. True when there was one to remove. */
+export function removeEnvKey(file, name) {
+  let lines;
+  try { lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean); } catch { return false; }
+  const kept = lines.filter((l) => !l.startsWith(`${name}=`));
+  if (kept.length === lines.length) return false;
+  fs.writeFileSync(file, kept.length ? `${kept.join('\n')}\n` : '', { mode: 0o600 });
+  return true;
+}
+
+// ---- The AI's health (Nod plan 7.4), from the engine's own offline check ----
+// `models status --check --json` costs nothing and asks no AI: exit 0 is fine, 1 is missing, expired or
+// unavailable, 2 is a sign-in about to expire. Its JSON says why: auth.missingProvidersInUse,
+// auth.unusableProfiles [{profileId, provider, kind: cooldown|disabled, reason: auth|billing|rate_limit…}],
+// auth.oauth.profiles [{profileId, provider, type, status: static|ok|expiring|expired|missing}] and
+// auth.modelRouteIssues [{kind: incompatible|indeterminate, provider, model, message}].
+export const HEALTH_TEXT = {
+  'no-ai': 'I have no AI to think with yet. Add a key or sign in, in Settings under AI key.',
+  'key-refused': 'My AI key has expired or was refused. Paste a new one in Settings, under AI key.',
+  'signin-expired': 'My ChatGPT sign-in has expired. Sign in again in Settings, under AI key.',
+  expiring: 'My ChatGPT sign-in expires soon. Sign in again in Settings, under AI key.',
+  'no-credit': 'My AI account has run out of credit. Top it up with the company the key comes from.',
+  'key-limit': 'My OpenRouter key has used up its own spending limit. Raise it at openrouter.ai/settings/keys.',
+  'management-key': MANAGEMENT_KEY_HINT,
+  'model-gone': 'The AI model I think with is no longer offered. Choose another in Settings, under AI key.',
+  busy: 'My AI service asked me to pause for a few minutes. I shall try again by myself.',
+  unconfirmed: 'I could not confirm that my AI is ready. If answers fail, look in Settings, under AI key.',
+};
+const FIX_REASONS = new Set(['no-ai', 'key-refused', 'signin-expired', 'expiring', 'no-credit', 'key-limit', 'management-key', 'model-gone']);
+const familyOf = (provider) => String(provider || '').toLowerCase().split(/[-:]/)[0];
+
+/** { state: ok|warn|bad|unknown, reason } from the check's exit code and JSON (null when unreadable). */
+export function judgeHealth(code, doc) {
+  const auth = doc?.auth || {};
+  const inUse = familyOf(String(doc?.resolvedDefault || doc?.defaultModel || '').split('/')[0]);
+  const mine = (provider) => !inUse || familyOf(provider) === inUse;
+  const profiles = (auth.oauth?.profiles || []).filter((p) => mine(p.provider));
+  const unusable = (auth.unusableProfiles || []).filter((u) => mine(u.provider));
+  const signIn = (p) => /oauth|token/.test(String(p?.type || ''));
+  if ((auth.missingProvidersInUse || []).length) return { state: 'bad', reason: 'no-ai' };
+  const gone = profiles.filter((p) => p.status === 'expired' || p.status === 'missing');
+  if (gone.length && gone.length === profiles.length) return { state: 'bad', reason: gone.some(signIn) ? 'signin-expired' : 'key-refused' };
+  if (unusable.length && unusable.length >= Math.max(1, profiles.length)) {
+    const first = unusable[0];
+    const profile = profiles.find((p) => p.profileId === first.profileId);
+    if (/^(auth|auth_permanent|session_expired)$/.test(String(first.reason))) return { state: 'bad', reason: signIn(profile) ? 'signin-expired' : 'key-refused' };
+    if (first.reason === 'billing') return { state: 'bad', reason: 'no-credit' };
+    return { state: 'warn', reason: 'busy' };
+  }
+  const issues = auth.modelRouteIssues || [];
+  if (issues.some((i) => /not.?found|unknown model|no such model|not available/i.test(String(i?.message || '')))) return { state: 'bad', reason: 'model-gone' };
+  if (code === 2 || profiles.some((p) => p.status === 'expiring')) return { state: 'warn', reason: 'expiring' };
+  // Falcon switches the codex harness off on purpose for key owners; the engine then reports an
+  // "indeterminate" route that is not a real problem, so it must not leave a lasting amber chip.
+  const codexOnly = issues.length > 0 && issues.every((i) => i?.kind === 'indeterminate' && /harness codex/i.test(String(i?.message || '')));
+  if (code === 1 && codexOnly) return { state: 'ok', reason: '' };
+  if (code === 1) return doc ? { state: 'warn', reason: 'unconfirmed' } : { state: 'unknown', reason: '' };
+  if (code === 0) return { state: 'ok', reason: '' };
+  return { state: 'unknown', reason: '' };
+}
+
+/** What the window may see of a health result: never a key, only a label, a state and plain words. */
+export function healthView({ label = '', state = 'unknown', reason = '' } = {}) {
+  return { label, state, reason, text: HEALTH_TEXT[reason] || '', fix: FIX_REASONS.has(reason) };
+}
+
+/** The last 4 characters of the masked key in an engine label ("openai:x=sk-proj-...abcd1234"), or ''. */
+export function labelEnding(label) {
+  const masked = String(label || '').split('=').slice(1).join('=');
+  return /\.\.\.[A-Za-z0-9_-]{4,}$/.test(masked) ? masked.slice(-4) : '';
+}
+
+// The engine's own sentences for a failed AI request, which it sends as if they were the answer. Falcon
+// replaces them with his own (an expired key once showed as "needs a short break").
+const ENGINE_FAILURE_COPY = [
+  ['The AI service needs a short break', 'rate_limited'],
+  ['Couldn\'t sign in to the AI service', 'key_rejected'],
+  ['The AI service isn\'t accepting your login', 'key_rejected'],
+  ['The AI service reported a billing problem', 'out_of_credit'],
+  ['The AI service is busy', 'rate_limited'],
+  ['The AI service is having trouble', 'provider_down'],
+];
+const bareCopy = (text) => String(text || '').replace(/^\s*(?:⚠️|⚠)?\s*/, '');
+/** The failure kind when the whole answer is one of the engine's failure sentences, else ''. */
+export function engineFailureCopy(text) {
+  const bare = bareCopy(text).trim();
+  if (bare.length > 400) return '';
+  const hit = ENGINE_FAILURE_COPY.find(([start]) => bare.startsWith(start));
+  return hit ? hit[1] : '';
+}
+/** True while an answer still arriving could become one of those sentences (it is held back meanwhile). */
+export function mayBeEngineFailureCopy(text) {
+  const bare = bareCopy(text);
+  if (!bare.trim() || bare.length > 400) return false;
+  return ENGINE_FAILURE_COPY.some(([start]) => start.startsWith(bare) || bare.startsWith(start));
 }
 
 // ---- My rules (Nod plan 6.3): <falcon folder>/rules.json, read live by the gate ----
@@ -622,6 +722,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   let lastLearned = null;          // how many methods he had learned after the last answer
   let pollerRunning = false;
   let setupRunning = false;
+  let preparing = false;           // the engine is being installed ahead of setup (Nod plan 7.1)
   // Falcon stops when his window is gone: once it has connected, if no window is connected for
   // `idleMs` (a reload reconnects in a moment) and nothing is running, he stops by himself.
   let windowSeen = false;
@@ -633,7 +734,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   let refreshLine = '';             // what he is learning right now, for the window's opening screen
   let refreshChecked = false;
   let updateRunning = false;
-  const busy = () => Boolean(moving) || setupRunning || refreshing || updateRunning || chatsInFlight > 0 || Boolean(api.repairs?.busy());
+  const busy = () => Boolean(moving) || setupRunning || preparing || refreshing || updateRunning || chatsInFlight > 0 || Boolean(api.repairs?.busy());
 
   // ---- Keeping the PC awake (Nod plan 4.7): small files the icon by the clock (tray.ps1) reads ----
   // awake.json {on}: the owner's switch. briefing-on.json {on}: a briefing is set. busy.json {until}: work has
@@ -670,11 +771,13 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   const CREDIT_WATCH_MS = engine.creditWatchMs ?? 60000;
   let creditWatch = null;
   let creditFix = null;
-  async function creditState() {
-    const key = readEnvKey(api.envFile(), 'OPENROUTER_API_KEY');
+  async function creditState(signedInKey) {
+    // signedInKey: a key from the browser sign-in that setup has not saved yet (Nod plan 7.3).
+    const key = signedInKey || readEnvKey(api.envFile(), 'OPENROUTER_API_KEY');
     if (!key) return 'no-openrouter';
     const ask = async (what) => {
       const response = await api.fetch(`https://openrouter.ai/api/v1/${what}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15000) });
+      if (what === 'key' && !signedInKey) openrouterKeyStatus = response.status;   // 401: the saved key was refused (Nod plan 7.4)
       return response.ok ? (await response.json()).data || {} : null;
     };
     try {
@@ -700,6 +803,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     } catch { return 'unknown'; }
   }
   let lastCredit = null;
+  let openrouterKeyStatus = 0;      // what OpenRouter last answered about the saved key (Nod plan 7.4)
   // One plain line for the AI key tab: what OpenRouter has billed and what is left. No AI is used.
   function creditLine(c) {
     if (!c) return '';
@@ -1359,7 +1463,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   }
   async function briefingModel() {
     let current = '';
-    try { current = await everydayModel(); } catch { /* none known */ }
+    try { current = (await everydayModel()).model; } catch { /* none known */ }
     const provider = Object.values(PROVIDERS).find((p) => p.models.some((m) => m.model === current));
     return provider ? provider.models[0].model : '';
   }
@@ -1415,12 +1519,58 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   // ---- First-time setup ----
   // The last step setup reported, so a window opened again during setup continues where it was (Nod plan 4.3):
   // the server keeps running through setup when the window is closed (watchForGoodbye waits while busy).
-  let setupProgress = null;        // { running, startedAt, at, text, step, left } or, once over, { running: false, ok, error, detail }
+  let setupProgress = null;        // { running, startedAt, at, text, step, left } or, once over, { running: false, ok, error, detail, failedStep }
+  let lastSetupFailure = null;     // for "Copy details" (GET /api/setup/details)
   const tellSetup = (data) => {
     setupProgress = { ...setupProgress, ...data, running: true, at: Date.now() };
     broadcast('setup', data);
   };
-  async function setup({ key, accepted, model, chatgpt = false }) {
+  // The engine installs while the owner reads, signs in and fills in the Introduction (Nod plan 7.1): one
+  // shared run that later callers wait for. A failure is kept until someone asks again with `retry`.
+  const prepared = { run: null, result: null, startedAt: 0, lines: [] };
+  function prepareEngine({ retry = false } = {}) {
+    const reuse = prepared.run && (!prepared.result || (prepared.result.ok ? api.findEngine() : !retry));
+    if (reuse) return prepared.run;
+    preparing = true;
+    Object.assign(prepared, { result: null, startedAt: Date.now(), lines: [] });
+    prepared.run = (async () => {
+      // A new computer: the engine's files go in Falcon's folder from the start (see enginehome.js).
+      if (!Object.keys(engine).length) { try { prepareEngineHome(); } catch { /* the engine uses its own folder */ } }
+      if (api.findEngine()) return { ok: true };
+      journalNote('setup', { step: 'prepare', ms: 0 });
+      // The engine version this Falcon was tested with, not simply the newest.
+      const install = await api.installEngine({ version: api.appInfo().falconEngine, onLine: (line) => {
+        const text = progressLine(line);
+        if (!text) return;
+        prepared.lines = [...prepared.lines.slice(-30), text];
+        broadcast('setup', { detail: text });
+      } });
+      if (api.findEngine()) return { ok: true };
+      return { ok: false, failedStep: 'engine', error: 'The engine could not be installed.', detail: failureLines(install.out) };
+    })().catch((error) => ({ ok: false, failedStep: 'engine', error: 'The engine could not be installed.', detail: failureLines(String(error?.message || error)) }))
+      .then((result) => { prepared.result = result; preparing = false; return result; });
+    return prepared.run;
+  }
+  const prepareState = () => {
+    if (!prepared.run) return { state: api.findEngine() ? 'done' : 'idle' };
+    if (!prepared.result) return { state: 'running', startedAt: prepared.startedAt, now: Date.now() };
+    return prepared.result.ok ? { state: 'done' } : { state: 'failed', error: prepared.result.error };
+  };
+  // An Introduction saved while setup runs waits for it: the workspace (USER.md) is made by onboarding, and
+  // the rules must not be written by two installFalcon runs at once.
+  let profileWaiting = false;
+  async function applyWaitingProfile() {
+    while (profileWaiting) {
+      profileWaiting = false;
+      let profile = null;
+      try { profile = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')); } catch { return; }
+      try { await api.writeUserFile({ workspace: api.workspaceDir(), profile }); } catch (error) { logFailure('user_file', error); }
+      try { await api.installFalcon({ skipSettings: true, profileFile: api.profileFile(), workspace: api.workspaceDir(), log: () => {} }); } catch (error) { logFailure('profile_rules', error); }
+    }
+  }
+  async function setup({ key, accepted, model, chatgpt = false, openrouterSignedIn = false }) {
+    // Signed in with OpenRouter in the browser (Nod plan 7.3): the key it made waits in memory, never in the window.
+    if (openrouterSignedIn && openrouterSignin.pendingKey()) key = openrouterSignin.pendingKey();
     // Seconds each step usually takes, measured on clean machines by the install test; the window shows the time left.
     const USUAL = { engine: process.platform === 'win32' ? 360 : 90, key: 60, start: 10, manners: 45, wake: 300 };
     const ORDER = ['engine', 'key', 'start', 'manners', 'wake'];
@@ -1436,33 +1586,36 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     key = normaliseKey(key);
     if (!chatgpt && !api.readGateway()) {
       const problem = keyProblem(key);
-      if (problem) return { ok: false, error: problem };
+      if (problem) return { ok: false, failedStep: 'key', error: problem };
     }
 
-    // A new computer: the engine's files go in Falcon's folder from the start (see enginehome.js).
-    if (!Object.keys(engine).length) { try { prepareEngineHome(); } catch { /* the engine uses its own folder */ } }
-    if (!api.findEngine()) {
-      step('Installing the engine. This takes a few minutes…', 'engine');
-      // The engine version this Falcon was tested with, not simply the newest.
-      const install = await api.installEngine({ onLine: detail, version: api.appInfo().falconEngine });
-      if (!api.findEngine()) return { ok: false, error: 'The engine could not be installed.', detail: failureLines(install.out) };
-    }
+    // The engine: the run the setup screen started when it opened, or a new one (a failed run is tried again).
+    if (preparing || !api.findEngine()) {
+      const begun = preparing ? prepared.startedAt : Date.now();
+      const run = prepareEngine({ retry: true });
+      journalNote('setup', { step: 'engine', ms: Date.now() - setupStarted });
+      tellSetup({ text: 'Installing the engine. This takes a few minutes…', step: 'engine',
+        left: ORDER.reduce((sum, n) => sum + USUAL[n], 0) - Math.min(USUAL.engine - 30, Math.round((Date.now() - begun) / 1000)) });
+      const install = await run;
+      if (!install.ok) return install;
+    } else if (!Object.keys(engine).length) { try { prepareEngineHome(); } catch { /* the engine uses its own folder */ } }
 
     if (!api.readGateway() && chatgpt) {
       // No key: the engine is set up without one, then the owner signs in with his ChatGPT account.
       step('Setting up my engine…', 'key');
       const onboard = await api.runEngine(['onboard', '--non-interactive', '--accept-risk', '--mode', 'local', '--auth-choice', 'skip',
         '--gateway-bind', 'loopback', '--gateway-auth', 'token', '--install-daemon', '--agent-name', 'Falcon'], { timeoutMs: 600000, onLine: detail });
-      if (onboard.code !== 0 || !api.readGateway()) return { ok: false, error: 'The engine could not be set up.', detail: failureLines(onboard.out) };
-      tellSetup({ text: 'Sign in with ChatGPT in the window that opened. Falcon carries on by himself when you have finished.', step: 'key', left: 240 });
+      if (onboard.code !== 0 || !api.readGateway()) return { ok: false, failedStep: 'key', error: 'The engine could not be set up.', detail: failureLines(onboard.out) };
+      tellSetup({ text: 'Finish signing in in your browser, then come back here.', step: 'key', left: 240, signin: true });
       const signed = await signInWithChatGPT();
-      if (!signed.ok) return signed;
+      tellSetup({ signin: false, ...(signed.email ? { email: signed.email } : {}) });
+      if (!signed.ok) return { failedStep: 'key', chatgpt: true, ...signed };
     }
     if (!api.readGateway()) {
-      if (!KEY_SHAPE.test(key || '')) return { ok: false, error: 'That does not look like an API key.' };
+      if (!KEY_SHAPE.test(key || '')) return { ok: false, failedStep: 'key', error: 'That does not look like an API key.' };
       step('Connecting your AI key…', 'key');
       const provider = PROVIDERS[recogniseKey(key)];
-      if (!provider) return { ok: false, error: 'I do not recognise this kind of key. OpenAI, Anthropic and OpenRouter keys are supported.' };
+      if (!provider) return { ok: false, failedStep: 'key', error: 'I do not recognise this kind of key. OpenAI, Anthropic and OpenRouter keys are supported.' };
       if (provider.voice) await api.voiceKey.set(key).catch(() => {});
       // An OpenRouter key also gives Falcon web search; the settings step below switches it on.
       if (provider === PROVIDERS.openrouter) writeEnvKey(api.envFile(), 'OPENROUTER_API_KEY', key);
@@ -1472,10 +1625,11 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       const onboard = await api.runEngine(['onboard', '--non-interactive', '--accept-risk', '--mode', 'local', '--auth-choice', 'skip',
         '--gateway-bind', 'loopback', '--gateway-auth', 'token', '--install-daemon', '--agent-name', 'Falcon'], { timeoutMs: 600000, onLine: detail });
       if (onboard.code !== 0 || !api.readGateway()) {
-        return { ok: false, error: 'The key could not be connected.', detail: failureLines(onboard.out) };
+        return { ok: false, failedStep: 'key', error: 'The key could not be connected.', detail: failureLines(onboard.out) };
       }
       const saved = await api.runEngine(['models', 'auth', 'paste-api-key', '--provider', recogniseKey(key)], { input: `${key}\n`, timeoutMs: 90000 });
-      if (saved.code !== 0) return { ok: false, error: 'The key could not be connected.', detail: failureLines(saved.out) };
+      if (saved.code !== 0) return { ok: false, failedStep: 'key', error: 'The key could not be connected.', detail: failureLines(saved.out) };
+      openrouterSignin.clearKey();   // the engine holds the signed-in key now; no copy stays in memory
       // No backup model is added: the engine's own default for an OpenAI key costs about ten times more, and
       // Falcon would switch to it without telling the owner. The engine still retries short errors itself.
       await api.runEngine(['models', 'set', preferred], { timeoutMs: 60000 });
@@ -1490,15 +1644,15 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     try {
       await api.installFalcon({ runEngine: api.runEngine, log: (line) => { notes.push(line); detail(line); } });
     } catch (err) {
-      return { ok: false, error: 'Falcon could not be installed.', detail: failureLines(`${err.message}\n${notes.join('\n')}`) };
+      return { ok: false, failedStep: 'manners', error: 'Falcon could not be installed.', detail: failureLines(`${err.message}\n${notes.join('\n')}`) };
     }
 
     step('Waking Falcon…', 'wake');
     tellSetup({ text: 'Restarting my engine to apply my new settings…', step: 'wake', left: Math.ceil(WAKE_PATIENCE_MS / 1000) });
     const restarted = await restartEngineAfterSettings();
-    if (!restarted.ok) return restarted;
-    if (await waitForEngineReady()) { writeStamp(api.packStamp()); return { ok: true }; }
-    return { ok: false, error: 'Falcon applied its settings, but its engine did not become ready. Please close Falcon, open it again, and press Start.', detail: 'Falcon waited five minutes for its local engine after restarting it.' };
+    if (!restarted.ok) return { failedStep: 'wake', ...restarted };
+    if (await waitForEngineReady()) { writeStamp(api.packStamp()); await applyWaitingProfile(); return { ok: true }; }
+    return { ok: false, failedStep: 'wake', error: 'Falcon applied its settings, but its engine did not become ready. Please close Falcon, open it again, and press Start.', detail: 'Falcon waited five minutes for its local engine after restarting it.' };
   }
 
   // ---- Sign in with ChatGPT: the owner's ChatGPT subscription instead of a key (engine "Codex login") ----
@@ -1507,27 +1661,38 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   // close, checks that a sign-in was saved, and starts the engine again. Windows only for now.
   const chatgptFile = () => path.join(path.dirname(api.profileFile()), 'chatgpt.json');
   const chatgptOn = () => fs.existsSync(chatgptFile());
-  async function chatgptProfiles() {
+  async function chatgptSignIns() {
     const listed = await api.runEngine(['models', 'auth', 'list', '--provider', 'openai', '--json'], { timeoutMs: 120000 });
     const doc = engineJson(listed.out);
     const all = Array.isArray(doc) ? doc : Array.isArray(doc?.profiles) ? doc.profiles : [];
     // A subscription sign-in, not a saved API key.
-    return all.filter((p) => /oauth|codex|chatgpt|subscription/i.test(`${p.type || ''} ${p.mode || ''} ${p.kind || ''} ${p.method || ''}`) || p.expires || p.accountId)
-      .map((p) => String(p.id || p.profileId || p.name || '')).filter(Boolean);
+    return all.filter((p) => p && (/oauth|codex|chatgpt|subscription/i.test(`${p.type || ''} ${p.mode || ''} ${p.kind || ''} ${p.method || ''}`) || p.expires || p.accountId));
   }
+  const chatgptProfiles = async () => (await chatgptSignIns()).map((p) => String(p.id || p.profileId || p.name || '')).filter(Boolean);
+  // The account's address, if the engine gives one ("Signed in as ..."); Falcon never reads the console's output.
+  const signInEmail = (list) => list.map((p) => String(p.email || p.accountEmail || p.account?.email || p.user?.email || ''))
+    .find((e) => /^[^\s@<>"]{1,64}@[^\s@<>"]{1,200}\.[a-z]{2,24}$/i.test(e)) || '';
+  const CHATGPT_HINT = 'Signing in needs a ChatGPT Plus or Pro plan. A work account that your company manages may not allow it.';
+  let chatgptCancel = null;        // ends the sign-in console and what it started (POST /api/chatgpt/cancel, Nod plan 7.6)
   async function signInWithChatGPT() {
     if (process.platform !== 'win32' || !api.runEngineInWindow) return { ok: false, error: 'Signing in with ChatGPT works on Windows for now. Please use an AI key.' };
     await api.runEngine(['gateway', 'stop', '--force'], { timeoutMs: 60000 });
+    const cancel = new AbortController();
+    chatgptCancel = cancel;
     try {
-      await api.runEngineInWindow(['models', 'auth', 'login', '--provider', 'openai', '--set-default'], { title: 'Falcon - Sign in with ChatGPT' });
-      const profiles = await chatgptProfiles();
-      if (!profiles.length) return { ok: false, error: 'The ChatGPT sign-in was not finished. Press the button again and complete it in the window that opens.' };
+      await api.runEngineInWindow(['models', 'auth', 'login', '--provider', 'openai', '--set-default'], { title: 'Falcon - Sign in with ChatGPT', signal: cancel.signal });
+      if (cancel.signal.aborted) return { ok: false, cancelled: true, error: 'The ChatGPT sign-in was cancelled.' };
+      const signIns = await chatgptSignIns();
+      const profiles = signIns.map((p) => String(p.id || p.profileId || p.name || '')).filter(Boolean);
+      if (!profiles.length) return { ok: false, error: 'The ChatGPT sign-in was not finished. Press the button again and complete it in the window that opens.', hint: CHATGPT_HINT };
       // The engine runs a ChatGPT sign-in through its "codex" part: keep it on (Falcon switches it off for keys).
       await api.runEngine(['config', 'set', 'plugins.entries.codex.enabled', 'true'], { timeoutMs: 120000 });
+      const email = signInEmail(signIns);
       fs.mkdirSync(path.dirname(chatgptFile()), { recursive: true });
-      fs.writeFileSync(chatgptFile(), JSON.stringify({ at: new Date().toISOString(), profiles }, null, 2));
-      return { ok: true };
+      fs.writeFileSync(chatgptFile(), JSON.stringify({ at: new Date().toISOString(), profiles, ...(email ? { email } : {}) }, null, 2));
+      return { ok: true, ...(email ? { email } : {}) };
     } finally {
+      if (chatgptCancel === cancel) chatgptCancel = null;
       await api.runEngine(['gateway', 'start'], { timeoutMs: 120000 });
     }
   }
@@ -1632,6 +1797,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       // Pass the answer on as it arrives, but hold back the trailing "what I did" line and anything
       // that might be the start of it.
       const flush = (final) => {
+        // An answer that may still turn out to be the engine's own failure sentence waits (see below).
+        if (!final && passed === 0 && mayBeEngineFailureCopy(full)) return;
         const marker = firstMark(full);
         let safe = Number.isFinite(marker) ? marker : full.length;
         if (!Number.isFinite(marker) && !final) {
@@ -1674,7 +1841,14 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       control.signal.addEventListener('abort', () => { api.directLine?.stop(sessionKey); }, { once: true });
       let streamError = null;
       // A failure the AI service explained (a dead key, an expired sign-in, a busy service): one plain sentence.
-      failedBecause = (problem) => failureMessage(failureKind(problem?.failure, { chatgpt: fs.existsSync(path.join(path.dirname(api.profileFile()), 'chatgpt.json')) }), { name: callMeNow(), russian });
+      failedBecause = (problem) => {
+        const kind = failureKind(problem?.failure, { chatgpt: fs.existsSync(path.join(path.dirname(api.profileFile()), 'chatgpt.json')) });
+        // The chip and the panels learn of it too; a withdrawn model is replaced by itself (Nod plan 7.4, 7.5).
+        if (['key_rejected', 'signin_expired', 'out_of_credit', 'model_unavailable'].includes(kind)) checkModelHealth().catch(() => {});
+        if (kind === 'model_unavailable') recoverModel().catch((error) => logFailure('model_recover', error));
+        if (kind === 'key_rejected' && !russian) return HEALTH_TEXT['key-refused'];
+        return failureMessage(kind, { name: callMeNow(), russian });
+      };
       const askEngine = async () => {
         pollApprovals();
         const upstream = await api.fetch(`http://127.0.0.1:${gateway.port}/v1/chat/completions`, {
@@ -1735,6 +1909,14 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         }
       }
       if (refusal) throw Object.assign(new Error(refusal), { failure: streamError || engineError(refusal) });
+      // The engine sent its own failure sentence as the answer (an expired key once read "needs a short
+      // break"): a fresh health check says what is really wrong, in Falcon's words (Nod plan 7.4).
+      const copied = passed === 0 ? engineFailureCopy(full) : '';
+      if (copied) {
+        const view = await checkModelHealth().catch(() => null);
+        const say = view?.state === 'bad' && view.text && !russian ? view.text : failureMessage(copied, { name: callMeNow(), russian });
+        throw Object.assign(new Error('engine failure sentence'), { say, failure: { type: copied, code: '', message: full.trim().slice(0, 200), status: 0 } });
+      }
       flush(true);
       clearInterval(scoutTimer);
       watchScout();
@@ -1802,6 +1984,239 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     try { if (await api.voiceKey.get()) keys.push('openai'); } catch { /* none */ }
     if (readEnvKey(api.envFile(), 'OPENROUTER_API_KEY')) keys.push('openrouter');
     return keys;
+  }
+
+  // ---- The AI's health on the title-bar chip (Nod plan 7.4) ----
+  // The engine's offline check (free, no AI asked) after the engine is ready and after every key, model or
+  // sign-in change; for OpenRouter also its free /key and /credits. Kept in memory and pushed to every window
+  // as a 'model' event: { label, state, reason, text, fix }. Never a key.
+  const HEALTH_GAP_MS = engine.healthGapMs ?? 20000;
+  let health = null;                // { state, reason, label, provider, keyHash, at }
+  let healthDoc = null;             // the check's last JSON: profile ids, states and masked labels only
+  let healthRun = null;
+  let healthAgain = false;
+  let healthShown = '';
+  const priceOfModel = (model) => (api.priceFor || ((m) => priceFor(m, { fetchFn: api.fetch })))(model);
+  const modelLabel = (model) => {
+    const known = Object.values(PROVIDERS).flatMap((p) => p.models).find((m) => m.model === model);
+    return known ? known.label : String(model || '').split('/').pop();
+  };
+  function checkModelHealth() {
+    if (healthRun) { healthAgain = true; return healthRun; }
+    healthRun = (async () => {
+      try { return await modelHealth(); } catch (error) { logFailure('model_health', error); return healthView(health || {}); } finally {
+        healthRun = null;
+        if (healthAgain) { healthAgain = false; checkModelHealth().catch(() => {}); }
+      }
+    })();
+    return healthRun;
+  }
+  async function modelHealth() {
+    const checked = await api.runEngine(['models', 'status', '--check', '--json'], { timeoutMs: 90000 });
+    const parsed = engineJson(checked.out);
+    const doc = parsed && typeof parsed === 'object' && parsed.auth ? parsed : null;
+    let verdict = judgeHealth(checked.code, doc);
+    const model = String(doc?.resolvedDefault || doc?.defaultModel || (await everydayModel().catch(() => ({ model: '' }))).model);
+    const provider = familyOf(model.split('/')[0]);
+    // OpenRouter answers for free whether the saved key is refused, at its own limit, or out of credit.
+    if (provider === 'openrouter' && verdict.state !== 'bad' && readEnvKey(api.envFile(), 'OPENROUTER_API_KEY')) {
+      const credit = await creditState();
+      if (openrouterKeyStatus === 401 || openrouterKeyStatus === 403) verdict = { state: 'bad', reason: 'key-refused' };
+      else if (credit === 'management-key') verdict = { state: 'bad', reason: 'management-key' };
+      else if (credit === 'key-limit') verdict = { state: 'bad', reason: 'key-limit' };
+      else if (credit === 'empty') verdict = { state: 'bad', reason: 'no-credit' };
+    }
+    healthDoc = doc;
+    const keyHash = crypto.createHash('sha256').update(JSON.stringify([
+      (doc?.auth?.providers || []).map((p) => p.profiles?.labels || []), (doc?.auth?.oauth?.profiles || []).map((p) => `${p.profileId}:${p.status}`),
+      readEnvKey(api.envFile(), 'OPENROUTER_API_KEY'),
+    ])).digest('hex').slice(0, 16);
+    health = { ...verdict, label: model ? modelLabel(model) : '', provider, keyHash, at: Date.now() };
+    const view = healthView(health);
+    const shown = JSON.stringify(view);
+    if (shown !== healthShown) {
+      healthShown = shown;
+      broadcast('model', view);
+      journalNote('model_health', { state: view.state, reason: view.reason || 'none' });
+    }
+    if (verdict.reason === 'model-gone') recoverModel().catch((error) => logFailure('model_recover', error));
+    return view;
+  }
+
+  // ---- A withdrawn model replaced by itself (Nod plan 7.5) ----
+  // Only by the next tested model of the same provider that the key's own model list still offers, and never
+  // by a dearer one. The owner is told once, and the journal keeps it so a release can refresh PROVIDERS.
+  const replacedModels = new Set();
+  const MODEL_LISTS = {
+    openai: (key) => (key ? ['https://api.openai.com/v1/models', { Authorization: `Bearer ${key}` }] : null),
+    anthropic: () => null,          // its key stays inside the engine, so its list cannot be read here
+    openrouter: () => ['https://openrouter.ai/api/v1/models', {}],
+  };
+  async function offeredModelIds(id) {
+    const key = id === 'openai' ? await api.voiceKey.get().catch(() => null) : '';
+    const request = MODEL_LISTS[id]?.(key);
+    if (!request) return null;
+    try {
+      const response = await api.fetch(request[0], { headers: request[1], signal: AbortSignal.timeout(15000) });
+      return response.ok ? new Set(((await response.json()).data || []).map((m) => m.id)) : null;
+    } catch { return null; }
+  }
+  const tellOwner = (text) => {
+    if (clients.size) broadcast('notice', { text });
+    else if (!Object.keys(engine).length) leaveNotice(text);
+  };
+  async function recoverModel() {
+    const current = (await everydayModel()).model;
+    if (!current || replacedModels.has(current)) return { ok: false };
+    replacedModels.add(current);
+    const id = Object.keys(PROVIDERS).find((p) => PROVIDERS[p].models.some((m) => m.model === current)) || '';
+    const was = PROVIDERS[id]?.models.find((m) => m.model === current);
+    let pick = null;
+    const offered = id ? await offeredModelIds(id) : null;
+    if (offered) {
+      const price = async (model) => { const p = await priceOfModel(model); return p ? p.input + p.output : null; };
+      const wasPrice = await price(current);
+      for (const m of PROVIDERS[id].models) {
+        if (!m.tested || m.model === current || !offered.has(m.id)) continue;
+        const its = await price(m.model);
+        // With both prices known: no dearer. A withdrawn model's price may be gone too: then only the provider's
+        // recommended model, the lowest-priced tested one, may replace a tested model.
+        const fits = wasPrice !== null && its !== null ? its <= wasPrice : Boolean(was?.tested) && m === PROVIDERS[id].models[0];
+        if (fits) { pick = m; break; }
+      }
+    }
+    if (pick && (await api.runEngine(['models', 'set', pick.model], { timeoutMs: 60000 })).code !== 0) pick = null;
+    journalNote('model_withdrawn', { model: current, replacedBy: pick?.model || 'none' });
+    const name = callMeNow();
+    const old = was?.label || current.split('/').pop();
+    if (!pick) {
+      tellOwner(`The AI model I think with, ${old}, is no longer offered, ${name}, and no other tested model at the same price is left on your key. Please choose one in Settings, under AI key.`);
+      return { ok: false };
+    }
+    logEvent({ title: `AI model changed to ${pick.label}`, reason: `${old} is no longer offered` });
+    tellOwner(`The AI model I thought with, ${old}, is no longer offered, ${name}. I now think with ${pick.label}, which passed my checks and costs no more.`);
+    checkModelHealth().catch(() => {});
+    return { ok: true, model: pick.model };
+  }
+
+  // ---- The keys Falcon holds (Nod plan 7.7): the last 4 characters only, never a whole key ----
+  const KEY_NAMES = { openai: 'OpenAI', anthropic: 'Anthropic', openrouter: 'OpenRouter', google: 'Google', chatgpt: 'ChatGPT sign-in' };
+  const USE_ORDER = ['thinking', 'voice', 'search', 'coding'];
+  const isSignIn = (profile) => /oauth|token/.test(String(profile?.type || ''));
+  async function heldKeys() {
+    if (!healthDoc && api.readGateway()) await checkModelHealth();
+    const auth = healthDoc?.auth || {};
+    const everyday = familyOf(String(healthDoc?.resolvedDefault || (await everydayModel().catch(() => ({ model: '' }))).model).split('/')[0]);
+    const coding = (await codingChoice().catch(() => null))?.provider || '';
+    const labels = new Map();
+    for (const p of auth.providers || []) for (const label of p.profiles?.labels || []) labels.set(String(label).split('=')[0], label);
+    const unusable = new Map((auth.unusableProfiles || []).map((u) => [u.profileId, u]));
+    const list = [];
+    const add = (entry) => {
+      const same = list.find((k) => k.provider === entry.provider && (!entry.ending || !k.ending || k.ending === entry.ending));
+      if (!same) return list.push(entry);
+      same.uses.push(...entry.uses);
+      same.ending ||= entry.ending;
+      if (same.state === 'ok') same.state = entry.state;
+    };
+    for (const p of auth.oauth?.profiles || []) {
+      const family = familyOf(p.provider);
+      const signIn = isSignIn(p);
+      const u = unusable.get(p.profileId);
+      const state = p.status === 'expired' || p.status === 'missing' ? 'expired'
+        : u ? (/^(auth|auth_permanent|session_expired)$/.test(String(u.reason)) ? 'refused' : u.reason === 'billing' ? 'no-credit' : 'resting')
+          : p.status === 'expiring' ? 'expiring' : 'ok';
+      add({ provider: signIn && family === 'openai' ? 'chatgpt' : family, ending: signIn ? '' : labelEnding(labels.get(p.profileId)),
+        uses: [...(family === everyday ? ['thinking'] : []), ...(family === coding && !signIn ? ['coding'] : [])], state });
+    }
+    const voice = await api.voiceKey.get().catch(() => null);
+    if (voice) add({ provider: 'openai', ending: String(voice).slice(-4), uses: ['voice', ...(coding === 'openai' ? ['coding'] : [])], state: 'ok' });
+    const google = readEnvKey(api.envFile(), 'GEMINI_API_KEY');
+    const openrouter = readEnvKey(api.envFile(), 'OPENROUTER_API_KEY');
+    if (openrouter) {
+      add({ provider: 'openrouter', ending: openrouter.slice(-4), state: [401, 403].includes(openrouterKeyStatus) ? 'refused' : 'ok',
+        uses: [...(everyday === 'openrouter' ? ['thinking'] : []), ...(google ? [] : ['search']), ...(coding === 'openrouter' ? ['coding'] : [])] });
+    }
+    if (google) add({ provider: 'google', ending: google.slice(-4), uses: ['search'], state: 'ok' });
+    // The key Falcon thinks with takes the health check's verdict.
+    const verdict = { 'key-refused': 'refused', 'signin-expired': 'expired', expiring: 'expiring', 'no-credit': 'no-credit', 'key-limit': 'no-credit' }[health?.reason];
+    return list.map((k) => ({
+      provider: k.provider, name: KEY_NAMES[k.provider] || k.provider, ending: k.ending,
+      uses: USE_ORDER.filter((use) => k.uses.includes(use)),
+      state: verdict && k.state === 'ok' && k.uses.includes('thinking') ? verdict : k.state,
+    }));
+  }
+  // ---- Which AI does what, as Falcon's own sentences (Nod plan 7.8) ----
+  const engineConfig = () => { try { return JSON.parse(fs.readFileSync(path.join(path.dirname(api.envFile()), 'openclaw.json'), 'utf8')); } catch { return null; } };
+  /** The providers Falcon can think with: those with a saved key or sign-in in the engine. */
+  async function thinkingProviders() {
+    if (!healthDoc && api.readGateway()) await checkModelHealth();
+    const found = new Set((healthDoc?.auth?.oauth?.profiles || []).map((p) => familyOf(p.provider)));
+    if (readEnvKey(api.envFile(), 'OPENROUTER_API_KEY')) found.add('openrouter');
+    if (await api.voiceKey.get().catch(() => null)) found.add('openai');
+    return Object.keys(PROVIDERS).filter((p) => found.has(p));
+  }
+  const usd = (v) => `$${(v * 1e6).toFixed(2)}`;
+  const priceText = (p) => (p ? `Costs ${usd(p.input)} per million tokens read and ${usd(p.output)} per million written.` : '');
+  async function modelChoices() {
+    const providers = await thinkingProviders();
+    return Promise.all(providers.flatMap((p) => PROVIDERS[p].models.map((m) => ({ ...m, providerName: PROVIDERS[p].name })))
+      .map(async (m) => ({ model: m.model, label: m.label, note: m.note, tested: Boolean(m.tested), providerName: m.providerName, price: priceText(await priceOfModel(m.model).catch(() => null)) })));
+  }
+  const backupsNow = () => {
+    const model = engineConfig()?.agents?.defaults?.model;
+    return Array.isArray(model?.fallbacks) ? model.fallbacks.map(String) : [];
+  };
+  // The engine's saved sign-ins and keys, read while it is stopped (models auth list needs that).
+  async function engineProfiles() {
+    const listed = await api.runEngine(['models', 'auth', 'list', '--json'], { timeoutMs: 60000 });
+    const doc = engineJson(listed.out);
+    const raw = Array.isArray(doc) ? doc : doc?.profiles || doc?.authProfiles || [];
+    const items = Array.isArray(raw) ? raw : Object.entries(raw).map(([id, p]) => ({ profileId: id, ...(p && typeof p === 'object' ? p : {}) }));
+    const found = items.map((p) => ({ id: String(p.profileId || p.id || ''), provider: String(p.provider || String(p.profileId || p.id || '').split(':')[0]), type: String(p.type || p.mode || '') }))
+      .filter((p) => p.id);
+    if (listed.code === 0 && doc) return found;
+    // Not readable: what the last health check saw.
+    return (healthDoc?.auth?.oauth?.profiles || []).map((p) => ({ id: String(p.profileId), provider: String(p.provider), type: String(p.type || '') }));
+  }
+  async function removeKey(provider) {
+    const everydayBefore = familyOf((await everydayModel().catch(() => ({ model: '' }))).model.split('/')[0]);
+    let said = '';
+    await api.runEngine(['gateway', 'stop', '--force'], { timeoutMs: 60000 });
+    try {
+      if (provider !== 'google') {
+        // A ChatGPT sign-in is not a key: it has its own Sign out button.
+        for (const p of (await engineProfiles()).filter((x) => familyOf(x.provider) === provider && !isSignIn(x))) {
+          await api.runEngine(['models', 'auth', 'logout', p.id, '--yes'], { timeoutMs: 60000 });
+        }
+      }
+      if (provider === 'openai') await api.voiceKey.clear?.();
+      if (provider === 'openrouter') removeEnvKey(api.envFile(), 'OPENROUTER_API_KEY');
+      if (provider === 'google') removeEnvKey(api.envFile(), 'GEMINI_API_KEY');
+      if (provider === 'openrouter' || provider === 'google') {
+        // Web search goes back to what the keys left allow (Google, OpenRouter or the free service).
+        await api.setupSearch({ step: async (what, args, input, { okIf } = {}) => {
+          const { code, out } = await api.runEngine(args, { timeoutMs: 300000 });
+          return code === 0 || Boolean(okIf && okIf.test(out));
+        }, envFile: api.envFile() });
+      }
+      // The everyday model's provider has no key left: a tested model of a provider that still has one.
+      if (everydayBefore === provider) {
+        const left = new Set((await engineProfiles()).filter((p) => familyOf(p.provider) !== provider || isSignIn(p)).map((p) => familyOf(p.provider)));
+        if (readEnvKey(api.envFile(), 'OPENROUTER_API_KEY')) left.add('openrouter');
+        const next = left.has(provider) ? null : ['openai', 'anthropic', 'openrouter'].find((p) => left.has(p));
+        if (next) {
+          const model = PROVIDERS[next].models.find((m) => m.tested);
+          const set = await api.runEngine(['models', 'set', model.model], { timeoutMs: 60000 });
+          said = set.code === 0 ? `I now think with ${model.label}, on your ${PROVIDERS[next].name} key.` : `Please choose a model for your ${PROVIDERS[next].name} key below.`;
+        } else if (!left.has(provider)) said = 'I have no AI key left to think with. Paste one here, or sign in with ChatGPT.';
+      }
+    } finally {
+      await api.runEngine(['gateway', 'start'], { timeoutMs: 120000 });
+    }
+    journalNote('settings', { changed: 'ai_key_removed', provider, ...keyFact(provider, false) });
+    logEvent({ title: `${KEY_NAMES[provider]} key removed`, reason: 'You removed it in Settings' });
+    return { ok: true, text: `${KEY_NAMES[provider]} key removed.${said ? ` ${said}` : ''}` };
   }
   // Telegram voice notes: available with an OpenRouter key and no OpenAI key; on by the owner's own choice.
   async function voiceNotesState() {
@@ -2132,9 +2547,11 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       // so. Seen on a real install: a "Hi!" typed meanwhile took over 50 seconds. So the window waits on
       // its opening screen, and says why, until that is done.
       if (ready) refreshPack().catch(() => {});
+      // The engine is up: check its AI once in the background (Nod plan 7.4); later checks follow changes.
+      if (ready && !refreshing && !health && !healthRun) checkModelHealth().catch(() => {});
       if (ready && refreshing) return { configured, ready: false, updating: true, step: refreshLine };
       // A setup that failed while no window was open: the setup screen says why.
-      const failed = !configured && setupProgress && !setupProgress.running && !setupProgress.ok ? { setup: { running: false, ok: false, error: setupProgress.error, detail: setupProgress.detail } } : {};
+      const failed = !configured && setupProgress && !setupProgress.running && !setupProgress.ok ? { setup: { running: false, ok: false, error: setupProgress.error, detail: setupProgress.detail, failedStep: setupProgress.failedStep || '', hint: setupProgress.hint || '', chatgpt: Boolean(setupProgress.chatgpt) } } : {};
       // busy: Falcon is working on something (the quality check waits rather than run beside it).
       return { configured, ready, ...failed, ...(busy() ? { busy: true } : {}), ...(api.preview ? { preview: true } : {}) };
     },
@@ -2145,7 +2562,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     },
     'POST /api/update': async () => {
       if (updateRunning) return { ok: false, error: 'An update is already running.' };
-      if (setupRunning || chatsInFlight > 0) return { ok: false, error: 'I am in the middle of something. Please try again in a moment.' };
+      if (setupRunning || preparing || chatsInFlight > 0) return { ok: false, error: 'I am in the middle of something. Please try again in a moment.' };
       updateRunning = true;
       const say = (text) => broadcast('update', { text });
       try {
@@ -2209,11 +2626,23 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       return { version, build: api.packStamp().slice(0, 7), shortcut };
     },
     // ---- ChatGPT sign-in, from Settings ----
-    'GET /api/chatgpt': async () => ({ available: process.platform === 'win32', signedIn: chatgptOn() }),
+    'GET /api/chatgpt': async () => {
+      let email = '';
+      try { email = signInEmail([JSON.parse(fs.readFileSync(chatgptFile(), 'utf8'))]); } catch { /* not signed in */ }
+      return { available: process.platform === 'win32', signedIn: chatgptOn(), ...(email ? { email } : {}) };
+    },
     'POST /api/chatgpt/signin': async () => {
+      // The engine still installing (Nod plan 7.1): wait for it instead of refusing.
+      if (preparing) await prepareEngine();
       if (setupRunning || updateRunning || busy()) return { ok: false, error: 'Falcon is busy. Please try again in a moment.' };
       setupRunning = true;
       try { return await signInWithChatGPT(); } finally { setupRunning = false; }
+    },
+    // Ends the sign-in console and each program it started; the sign-in's own `finally` starts the engine again.
+    'POST /api/chatgpt/cancel': async () => {
+      if (!chatgptCancel) return { ok: true, running: false };
+      chatgptCancel.abort();
+      return { ok: true, running: true };
     },
     'POST /api/chatgpt/signout': async () => {
       if (setupRunning || updateRunning || busy()) return { ok: false, error: 'Falcon is busy. Please try again in a moment.' };
@@ -2227,10 +2656,38 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       let result = { ok: false, error: 'Setup was interrupted.' };
       try { result = await setup(body); return result; } finally {
         setupRunning = false;
+        // Which step failed (Nod plan 7.11): the window offers one action for it.
+        if (!result?.ok && !result.failedStep && setupProgress?.step && body.accepted) result.failedStep = setupProgress.step;
         // A window opened again during setup learns how it ended (the one that pressed Start gets the reply too).
-        setupProgress = { running: false, ok: Boolean(result?.ok), error: result?.error || '', detail: result?.detail || '', at: Date.now() };
-        broadcast('setup', { finished: true, ok: setupProgress.ok, error: setupProgress.error, detail: setupProgress.detail });
+        const { ok, error = '', detail = '', failedStep = '', hint = '', cancelled = false, email = '' } = result || {};
+        setupProgress = { running: false, ok: Boolean(ok), error, detail, failedStep, hint, cancelled, chatgpt: body.chatgpt === true, at: Date.now() };
+        if (!ok) lastSetupFailure = { ...setupProgress };
+        broadcast('setup', { finished: true, ...setupProgress, ...(email ? { email } : {}) });
       }
+    },
+    // The engine installs as soon as the setup screen opens (Nod plan 7.1); GET says how far it is.
+    'POST /api/setup/prepare': async (body) => {
+      if (api.preview) return { ok: true, state: 'done' };
+      if (!api.readGateway() && (!api.findEngine() || preparing || body?.retry)) prepareEngine({ retry: body?.retry === true }).catch(() => {});
+      return { ok: true, ...prepareState() };
+    },
+    'GET /api/setup/prepare': async () => ({ ok: true, ...prepareState() }),
+    // "Copy details" (Nod plan 7.11): the masked failure, versions and Windows version, through the shared redactor.
+    'GET /api/setup/details': async () => {
+      const failure = lastSetupFailure || (prepared.result && !prepared.result.ok ? { ...prepared.result, detail: prepared.lines.join('\n') || prepared.result.detail } : null);
+      let version = '';
+      try { version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || ''; } catch { /* unknown */ }
+      let build = '';
+      try { build = String(api.packStamp() || '').slice(0, 7); } catch { /* unknown */ }
+      const windows = `${typeof os.version === 'function' ? os.version() : os.type()} ${os.release()} (${os.arch()})`;
+      const text = [
+        `Falcon ${version || 'unknown'}${build ? ` (build ${build})` : ''}`,
+        `Computer: ${windows}`,
+        `Setup step: ${failure?.failedStep || 'none'}`,
+        `Problem: ${failure?.error || 'none'}`,
+        ...(failure?.detail ? ['Details:', String(failure.detail).slice(0, 6000)] : []),
+      ].join('\n');
+      return { ok: true, text: redactor.text(text) };
     },
     // ---- Who Falcon serves: a short profile he reads at the start of every conversation ----
     // Done once he has introduced himself or skipped it (a profile holding only a voice-notes choice is not).
@@ -2251,18 +2708,39 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         language: ['English', 'Russian'].includes(body.language) ? body.language : 'auto',
         about: clean(body.about, 400),
         skipped: body.skipped === true,
+        // What he wants help with first (Nod plan 7.9): only ids from the Introduction's fixed list.
+        jobs: [...new Set(Array.isArray(body.jobs) ? body.jobs : [])].filter((id) => PROFILE_JOBS.includes(id)),
+        jobsOther: clean(body.jobsOther, 200),
       };
-      // Choices made elsewhere in the window stay.
-      try { const before = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8')); if (typeof before?.voiceNotes === 'boolean') profile.voiceNotes = before.voiceNotes; } catch { /* first time */ }
+      // Free text that looks like a card number, a key or a token never reaches his notes or rules.
+      let detectors = null;
+      try { detectors = await import(pathToFileURL(path.join(PACK_DIR, 'engine-addon', 'detectors.js')).href); } catch { /* the redactor still checks */ }
+      const looksSecret = (text) => Boolean(text) && (Boolean(detectors?.secretKind(text, { knownSecrets }))
+        || secretTextSpans(text, { knownSecrets }).some((sp) => !KEEP_IN_HISTORY.has(sp.kind)));
+      let droppedSecret = false;
+      for (const field of ['name', 'about', 'jobsOther']) if (looksSecret(profile[field])) { profile[field] = ''; droppedSecret = true; }
+      if (looksSecret(profile.callMe)) { profile.callMe = 'sir'; droppedSecret = true; }
+      // Choices made elsewhere in the window stay, and so do his jobs when this save does not mention them.
+      try {
+        const before = JSON.parse(fs.readFileSync(api.profileFile(), 'utf8'));
+        if (typeof before?.voiceNotes === 'boolean') profile.voiceNotes = before.voiceNotes;
+        if (!('jobs' in body) && Array.isArray(before?.jobs)) profile.jobs = before.jobs.filter((id) => PROFILE_JOBS.includes(id));
+        if (!('jobsOther' in body) && !droppedSecret && typeof before?.jobsOther === 'string') profile.jobsOther = clean(before.jobsOther, 200);
+      } catch { /* first time */ }
       // USER.md, the engine's file about him: Falcon's short header and this introduction, in place of the
       // engine's template (Nod plan 2.15); real notes taken since are kept.
-      try { await api.writeUserFile({ workspace: api.workspaceDir(), profile }); } catch (error) { logFailure('user_file', error); /* written again at the next start */ }
       fs.mkdirSync(path.dirname(api.profileFile()), { recursive: true });
       fs.writeFileSync(api.profileFile(), JSON.stringify(profile, null, 2));
-      // Write the chosen form of address into Falcon's rules straight away.
-      try { await api.installFalcon({ skipSettings: true, profileFile: api.profileFile(), workspace: api.workspaceDir(), log: () => {} }); } catch (error) { logFailure('profile_rules', error); /* rules are refreshed at the next start */ }
+      // Saved while setup runs (Nod plan 7.1): setup writes USER.md and the rules once onboarding has made the
+      // workspace, so two installFalcon runs never write at once.
+      if (setupRunning || preparing) profileWaiting = true;
+      else {
+        try { await api.writeUserFile({ workspace: api.workspaceDir(), profile }); } catch (error) { logFailure('user_file', error); /* written again at the next start */ }
+        // Write the chosen form of address into Falcon's rules straight away.
+        try { await api.installFalcon({ skipSettings: true, profileFile: api.profileFile(), workspace: api.workspaceDir(), log: () => {} }); } catch (error) { logFailure('profile_rules', error); /* rules are refreshed at the next start */ }
+      }
       journalNote('settings', { changed: 'profile', language: profile.language, skipped: profile.skipped });
-      return { ok: true, callMe: profile.callMe };
+      return { ok: true, callMe: profile.callMe, jobs: profile.jobs, ...(droppedSecret ? { droppedSecret: true } : {}) };
     },
 
     // ---- What kind of key is this, does its company accept it, and which models can it use? ----
@@ -2317,6 +2795,24 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       if (!current) current = (await api.runEngine(['models', 'status', '--plain'], { timeoutMs: 60000 })).out.trim().split(/\r?\n/).pop() || '';
       const known = Object.values(PROVIDERS).flatMap((p) => p.models).find((m) => m.model === current);
       return { model: current, label: known ? known.label : current.split('/').pop() };
+    },
+    // The AI's health (Nod plan 7.4): the window asks again once when it gets the focus back. A check
+    // younger than HEALTH_GAP_MS is answered from memory.
+    'POST /api/model/check': async () => {
+      if (!api.readGateway()) return healthView(health || {});
+      if (healthRun) return healthRun;
+      if (!health || Date.now() - health.at > HEALTH_GAP_MS) return checkModelHealth();
+      return healthView(health);
+    },
+    // ---- The keys Falcon holds, and removing one (Nod plan 7.7) ----
+    'GET /api/keys': async () => ({ keys: await heldKeys() }),
+    'POST /api/keys/remove': async (body) => {
+      const provider = String(body.provider || '');
+      if (provider === 'chatgpt') return { ok: false, error: 'A ChatGPT sign-in is ended with "Sign out of ChatGPT", below.' };
+      if (!['openai', 'anthropic', 'openrouter', 'google'].includes(provider)) return { ok: false, error: 'That is not a key Falcon holds.' };
+      if (setupRunning || updateRunning || busy()) return { ok: false, error: 'Falcon is busy. Please try again in a moment.' };
+      setupRunning = true;
+      try { return await removeKey(provider); } finally { setupRunning = false; }
     },
 
     // ---- AI keys: add or replace one later. The key travels on standard input, never on a command line. ----
@@ -2424,8 +2920,16 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     // ---- Which AI does what ----
     'GET /api/ai-jobs': async () => {
       const keys = await codingKeys();
+      const choices = await modelChoices();
+      const everyday = await everydayModel();
+      const backup = backupsNow()[0] || '';
       return {
-        everyday: await everydayModel(),
+        everyday: { ...everyday, options: choices },
+        // "If it is busy, I try …": nothing else, or one tested model (Nod plan 7.8).
+        backup: { model: backup, label: backup ? modelLabel(backup) : '', options: choices.filter((m) => m.tested && m.model !== everyday.model) },
+        briefing: { label: modelLabel(await briefingModel().catch(() => '')) },
+        // How hard he thinks (agents.defaults.thinkingDefault); not offered in the window before an approved quality run.
+        thinking: String(engineConfig()?.agents?.defaults?.thinkingDefault || ''),
         // The live voice needs an OpenAI key; without one the window's own built-in voice speaks, for free.
         voice: { live: keys.includes('openai') },
         coding: {
@@ -2439,6 +2943,39 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       };
     },
     'POST /api/ai-jobs': async (body) => {
+      // The everyday model: one of today's models for a provider Falcon holds a key or sign-in for.
+      if (body.everyday) {
+        const model = String(body.everyday.model || '');
+        const owner = Object.keys(PROVIDERS).find((id) => PROVIDERS[id].models.some((m) => m.model === model));
+        if (!owner) return { ok: false, error: 'That is not one of the models offered.' };
+        if (!(await thinkingProviders()).includes(owner)) return { ok: false, error: `Falcon has no ${PROVIDERS[owner].name} key yet. Add one under AI key first.` };
+        const set = await api.runEngine(['models', 'set', model], { timeoutMs: 60000 });
+        if (set.code !== 0) return { ok: false, error: 'The model could not be changed just now. Please try again.' };
+        journalNote('settings', { changed: 'everyday_model', model });
+        logEvent({ title: `AI model changed to ${modelLabel(model)}`, reason: 'You chose it in Settings' });
+        return { ok: true, everyday: await everydayModel() };
+      }
+      // The backup: none, or one tested model that is not the everyday one.
+      if (body.backup) {
+        const model = String(body.backup.model || '');
+        if (model) {
+          const owner = Object.keys(PROVIDERS).find((id) => PROVIDERS[id].models.some((m) => m.model === model && m.tested));
+          if (!owner) return { ok: false, error: 'Only a tested model can be the backup.' };
+          if (!(await thinkingProviders()).includes(owner)) return { ok: false, error: `Falcon has no ${PROVIDERS[owner].name} key yet. Add one under AI key first.` };
+          if (model === (await everydayModel()).model) return { ok: false, error: 'That is already the model I use.' };
+        }
+        const listed = await api.runEngine(['models', 'fallbacks', 'list', '--json'], { timeoutMs: 60000 });
+        const doc = engineJson(listed.out);
+        const now = Array.isArray(doc?.fallbacks) ? doc.fallbacks.map(String) : backupsNow();
+        for (const old of now.filter((m) => m !== model)) {
+          if ((await api.runEngine(['models', 'fallbacks', 'remove', old], { timeoutMs: 60000 })).code !== 0) return { ok: false, error: 'The backup could not be changed just now. Please try again.' };
+        }
+        if (model && !now.includes(model) && (await api.runEngine(['models', 'fallbacks', 'add', model], { timeoutMs: 60000 })).code !== 0) {
+          return { ok: false, error: 'The backup could not be changed just now. Please try again.' };
+        }
+        journalNote('settings', { changed: 'backup_model', model: model || 'none' });
+        return { ok: true, backup: { model, label: model ? modelLabel(model) : '' } };
+      }
       const provider = String(body.coding?.provider || '');
       const model = String(body.coding?.model || '');
       if (!CODING_MODELS[provider]?.some((m) => m.model === model)) return { ok: false, error: 'That is not one of the models offered for coding.' };
@@ -2456,7 +2993,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     },
     // Starts only with the owner's own words from the window, after he has seen the estimate.
     'POST /api/repair/start': async (body) => {
-      if (setupRunning || updateRunning) return { ok: false, error: 'Falcon is busy with an update. Please try again in a moment.' };
+      if (setupRunning || preparing || updateRunning) return { ok: false, error: 'Falcon is busy with an update. Please try again in a moment.' };
       return api.repairs.start(body.request, await codingChoice(), { agreed: body.agreed === true });
     },
     'POST /api/repair/stop': async () => api.repairs.stop(),
@@ -2880,6 +3417,52 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     },
   };
 
+  // ---- Sign in with OpenRouter in the browser, no key to copy (Nod plan 7.3) ----
+  // The key OpenRouter hands back never goes to the window. Once Falcon is set up it is saved the same way as a
+  // pasted key; before that it waits in memory until setup() is called with { openrouterSignedIn: true }.
+  const openrouterSignin = createOpenRouterSignin({ fetch: (...args) => api.fetch(...args) });
+  let openrouterCredit = null;
+  let creditCheckedAt = 0;
+  let creditRecheck = null;
+  async function useSignedInKey(key) {
+    const ready = Boolean(api.readGateway());
+    if (ready) {
+      const saved = await routes['POST /api/key']({ key });
+      if (!saved?.ok) { openrouterSignin.fail(saved?.error || 'The key could not be saved.'); return; }
+    } else openrouterSignin.keep(key);
+    const credit = await creditState(ready ? undefined : key);
+    openrouterCredit = credit === 'ok' ? 'ok' : credit === 'empty' || credit === 'key-limit' ? 'empty' : null;
+    creditCheckedAt = Date.now();
+    if (ready && credit !== 'ok') watchCredit();
+    journalNote('settings', { changed: 'openrouter_signin', saved: ready, credit: openrouterCredit || 'unknown' });
+    openrouterSignin.done();
+  }
+  Object.assign(routes, {
+    'POST /api/openrouter/signin': async () => {
+      openrouterCredit = null;
+      const { url } = openrouterSignin.start(`http://localhost:${server.address().port}/api/openrouter/callback`);
+      let opened = false;
+      try { api.openPath(url); opened = true; } catch { /* the window shows the link instead */ }
+      return { ok: true, url, opened };
+    },
+    'GET /api/openrouter/status': async () => {
+      const now = openrouterSignin.status();
+      // Out of credit after signing in: while the window waits, look again at most every 10 seconds,
+      // so the owner sees it the moment the top-up lands.
+      if (now.state === 'done' && openrouterCredit === 'empty' && !creditRecheck && Date.now() - creditCheckedAt > 10000) {
+        creditCheckedAt = Date.now();
+        const pending = openrouterSignin.pendingKey();
+        creditRecheck = creditState(pending || undefined)
+          .then((credit) => { if (credit === 'ok') openrouterCredit = 'ok'; })
+          .catch(() => {})
+          .finally(() => { creditRecheck = null; });
+        await creditRecheck;
+      }
+      return now.state === 'done' && openrouterCredit ? { ...now, credit: openrouterCredit } : now;
+    },
+    'POST /api/openrouter/cancel': async () => openrouterSignin.cancel(),
+  });
+
   // A route that changes kept panel state clears it, before (so nothing in flight is kept) and after.
   const CLEARS = {
     'POST /api/telegram/connect': ['connections'],
@@ -2893,6 +3476,16 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   for (const [route, keys] of Object.entries(CLEARS)) {
     const inner = routes[route];
     routes[route] = async (body) => { uncache(...keys); try { return await inner(body); } finally { uncache(...keys); } };
+  }
+  // After a key, model or sign-in change, the AI's health is checked again in the background (Nod plan 7.4).
+  const HEALTH_AFTER = ['POST /api/key', 'POST /api/keys/remove', 'POST /api/ai-jobs', 'POST /api/setup', 'POST /api/chatgpt/signin', 'POST /api/chatgpt/signout'];
+  for (const route of HEALTH_AFTER.filter((r) => routes[r])) {
+    const inner = routes[route];
+    routes[route] = async (body) => {
+      const result = await inner(body);
+      if (result?.ok && api.readGateway()) checkModelHealth().catch(() => {});
+      return result;
+    };
   }
 
   function readText(req) {
@@ -2925,6 +3518,16 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       const { port: actualPort } = server.address();
       if (![`127.0.0.1:${actualPort}`, `localhost:${actualPort}`].includes(req.headers.host)) return send(403, { error: 'Forbidden' });
       const url = new URL(req.url, `http://${req.headers.host}`);
+      // OpenRouter sends the browser back here after the sign-in (Nod plan 7.3). The browser cannot carry Falcon's
+      // token, so this sits after the Host check and before the token check; the one pending attempt, its state
+      // and PKCE protect it. The answer is a small page that never holds the key.
+      if (req.method === 'GET' && url.pathname === '/api/openrouter/callback') {
+        const result = await openrouterSignin.finish(url.searchParams);
+        if (result.ok) useSignedInKey(result.key).catch(() => openrouterSignin.fail('The key could not be saved.'));
+        const page = signInPage(result.ok, result.ok ? '' : result.error);
+        res.writeHead(result.ok ? 200 : 400, page.headers);
+        return res.end(page.html);
+      }
 
       const shownFile = req.method === 'GET' && !url.pathname.startsWith('/api/') ? uiFile(url.pathname, api.uiDir || UI_DIR) : null;
       if (shownFile) return send(200, fs.readFileSync(shownFile.file), shownFile.type);
@@ -2941,6 +3544,8 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         // ...and how the cards answered lately ended, so a card left "working" in the history settles.
         for (const [id, card] of settledCards) if (Date.now() - card.at <= CARD_KEEP_MS) res.write(`event: approval-done\ndata: ${JSON.stringify(cardNews(id, card))}\n\n`);
         for (const item of cachedValues()) res.write(`event: cache\ndata: ${JSON.stringify(item)}\n\n`);
+        // ...and the AI's last known health, for the title-bar chip (Nod plan 7.4).
+        if (health) res.write(`event: model\ndata: ${JSON.stringify(healthView(health))}\n\n`);
         keepApprovalLine();
         windowSeen = true;
         clearTimeout(idleTimer);

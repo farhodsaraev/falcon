@@ -46,5 +46,10 @@ export function createVoiceKeyStore(file = path.join(os.homedir(), '.falcon', 'v
       if (!WINDOWS) fs.chmodSync(file, 0o600);
       cached = key;
     },
+    // Settings > AI key > Remove: the kept OpenAI key is forgotten.
+    async clear() {
+      fs.rmSync(file, { force: true });
+      cached = null;
+    },
   };
 }

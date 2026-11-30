@@ -5,6 +5,7 @@ import { prefs } from './lib/prefs.js';
 import { $, state, openWorkshop, announce } from './state.js';
 import { showScreen } from './app.js';
 import { showTab } from './settings.js';
+import { countSkill, showStarters } from './starters.js';
 
 // The skills shown in the wide view. Each lights up while a step uses it; pressing one puts an
 // example in the box, so the user learns what to ask without anything being done.
@@ -91,7 +92,10 @@ for (const [id, name, example] of SKILLS) {
   });
   $('skill-tiles').append(tile);
 }
+let lit = '';
 export function lightSkill(skill) {
+  if (skill && skill !== lit) countSkill(skill);   // abilities not used yet come first among the suggestions
+  lit = skill || '';
   for (const tile of document.querySelectorAll('.tile')) {
     const on = Boolean(skill) && tile.dataset.skill === skill;
     tile.classList.toggle('use', on);
@@ -132,6 +136,7 @@ export function refreshAbilities(connections) {
   setTileIdle('mail', state.chromeKnown ? 'Ready' : 'Needs your Chrome', !state.chromeKnown);
   connections.then(showTelegramTile).catch(() => {});
   falcon.searchStatus().then(({ via }) => setTileIdle('search', via ? 'Ready' : 'Off', !via)).catch(() => {});
+  showStarters(connections, SKILLS);
 }
 // The slower states (they ask the engine): read when the window is idle, see app.js.
 export function refreshSlowAbilities() {
