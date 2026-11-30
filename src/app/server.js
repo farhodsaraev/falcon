@@ -1991,7 +1991,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   // sign-in change; for OpenRouter also its free /key and /credits. Kept in memory and pushed to every window
   // as a 'model' event: { label, state, reason, text, fix }. Never a key.
   const HEALTH_GAP_MS = engine.healthGapMs ?? 20000;
-  let health = null;                // { state, reason, label, provider, keyHash, at }
+  let health = null;                // { state, reason, label, provider, at }
   let healthDoc = null;             // the check's last JSON: profile ids, states and masked labels only
   let healthRun = null;
   let healthAgain = false;
@@ -2027,13 +2027,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       else if (credit === 'empty') verdict = { state: 'bad', reason: 'no-credit' };
     }
     healthDoc = doc;
-    // Notices a changed OpenRouter key by its length and last 4 characters only; the key itself is never hashed.
-    const orKeyMark = () => { const k = readEnvKey(api.envFile(), 'OPENROUTER_API_KEY') || ''; return k ? `${k.length}:${k.slice(-4)}` : ''; };
-    const keyHash = crypto.createHash('sha256').update(JSON.stringify([
-      (doc?.auth?.providers || []).map((p) => p.profiles?.labels || []), (doc?.auth?.oauth?.profiles || []).map((p) => `${p.profileId}:${p.status}`),
-      orKeyMark(),
-    ])).digest('hex').slice(0, 16);
-    health = { ...verdict, label: model ? modelLabel(model) : '', provider, keyHash, at: Date.now() };
+    health = { ...verdict, label: model ? modelLabel(model) : '', provider, at: Date.now() };
     const view = healthView(health);
     const shown = JSON.stringify(view);
     if (shown !== healthShown) {
