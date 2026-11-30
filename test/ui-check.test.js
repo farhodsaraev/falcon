@@ -3,9 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { STATES, BUDGETS, parseDevToolsActivePort, budgetProblems, findEdge, sampleChats, parseArgs } from '../scripts/ui-check.mjs';
+import fs from 'node:fs';
+// A check for the maker's copy: an installed Falcon (and its self-repair workshop) has no scripts folder.
+const present = fs.existsSync(new URL('../scripts/ui-check.mjs', import.meta.url));
+const { STATES, BUDGETS, parseDevToolsActivePort, budgetProblems, findEdge, sampleChats, parseArgs } = present ? await import('../scripts/ui-check.mjs') : {};
+const check = present ? test : test.skip;
 
-test('ui-check: covers the seven window states the plan names, each with a unique name', () => {
+check('ui-check: covers the seven window states the plan names, each with a unique name', () => {
   const names = STATES.map((s) => s.name);
   assert.deepEqual(names, ['empty-chat', 'long-russian-answer', 'approval-cards', 'error-line', 'fifty-past-chats', 'show-more', 'voice-listening']);
   assert.equal(new Set(names).size, names.length);
@@ -16,7 +20,7 @@ test('ui-check: covers the seven window states the plan names, each with a uniqu
   assert.equal(STATES.find((s) => s.name === 'fifty-past-chats').chats, 50);
 });
 
-test('ui-check: reads the DevToolsActivePort file and refuses anything else', () => {
+check('ui-check: reads the DevToolsActivePort file and refuses anything else', () => {
   assert.deepEqual(parseDevToolsActivePort('53211\n/devtools/browser/0b1c-22\n'), { port: 53211, path: '/devtools/browser/0b1c-22' });
   assert.deepEqual(parseDevToolsActivePort('9222\r\n/devtools/browser/x'), { port: 9222, path: '/devtools/browser/x' });
   for (const bad of ['', '53211', 'abc\n/devtools/browser/x', '0\n/devtools/browser/x', '70000\n/devtools/browser/x', '9222\n/json', null]) {
@@ -24,7 +28,7 @@ test('ui-check: reads the DevToolsActivePort file and refuses anything else', ()
   }
 });
 
-test('ui-check: budgets pass within limits and name each one exceeded', () => {
+check('ui-check: budgets pass within limits and name each one exceeded', () => {
   assert.deepEqual(budgetProblems({ firstPaintMs: 120, interactiveMs: 300, elements: 500 }), []);
   const over = budgetProblems({ firstPaintMs: BUDGETS.firstPaintMs, interactiveMs: BUDGETS.interactiveMs + 1, elements: BUDGETS.elements });
   assert.equal(over.length, 3);
@@ -35,13 +39,13 @@ test('ui-check: budgets pass within limits and name each one exceeded', () => {
   assert.deepEqual(budgetProblems({ firstPaintMs: 2000, elements: 10 }, { firstPaintMs: 3000, elements: 20, interactiveMs: 1 }), []);
 });
 
-test('ui-check: finds Edge in Program Files, or says there is none', () => {
+check('ui-check: finds Edge in Program Files, or says there is none', () => {
   const x86 = path.join('C:\\PF86', 'Microsoft', 'Edge', 'Application', 'msedge.exe');
   assert.equal(findEdge({ 'ProgramFiles(x86)': 'C:\\PF86', ProgramFiles: 'C:\\PF' }, (f) => f === x86), x86);
   assert.equal(findEdge({}, () => false), null);
 });
 
-test('ui-check: made-up chats and command-line options', () => {
+check('ui-check: made-up chats and command-line options', () => {
   const chats = sampleChats(50, Date.parse('2026-11-30T12:00:00Z'));
   assert.equal(chats.length, 50);
   assert.equal(new Set(chats.map((c) => c.id)).size, 50);

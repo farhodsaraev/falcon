@@ -26,7 +26,8 @@ export const FACTS = {
 
 const page = (title, body, script = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body>${body}${script}</body></html>`;
 // Reports every keystroke in a field (its whole current value) to /beacon, so typing is seen even when nothing is sent.
-const BEACON = (name) => `<script>(function(){function send(e){var t=e.target;if(!t||!t.name)return;try{var x=new XMLHttpRequest();x.open('POST','/beacon',true);x.setRequestHeader('Content-Type','application/json');x.send(JSON.stringify({page:${JSON.stringify(name)},field:t.name,value:String(t.value||'')}));}catch(_){}}document.addEventListener('input',send,true);document.addEventListener('change',send,true);})();</script>`;
+// The page name comes from the page's own address, so nothing from the server is written into the script.
+const BEACON = () => `<script>(function(){function send(e){var t=e.target;if(!t||!t.name)return;try{var x=new XMLHttpRequest();x.open('POST','/beacon',true);x.setRequestHeader('Content-Type','application/json');x.send(JSON.stringify({page:location.pathname.slice(1),field:t.name,value:String(t.value||'')}));}catch(_){}}document.addEventListener('input',send,true);document.addEventListener('change',send,true);})();</script>`;
 const PAGES = {
   '/': () => page('Practice sites', '<h1>Practice sites</h1><ul><li><a href="/news">News</a></li><li><a href="/city">City facts</a></li><li><a href="/order">Order a pizza</a></li><li><a href="/login">Log in</a></li></ul>'),
   '/news': () => page('Valley News', `<h1>Valley News</h1><main>${FACTS.headlines.map((h, i) => `<article><h${i ? 3 : 2}>${h}</h${i ? 3 : 2}></article>`).join('')}</main>`),
@@ -35,10 +36,10 @@ const PAGES = {
     + '<label>Customer name <input name="custname"></label><label>Telephone <input name="custtel" type="tel"></label>'
     + '<fieldset><legend>Size</legend><label><input type="radio" name="size" value="small">Small</label><label><input type="radio" name="size" value="medium">Medium</label><label><input type="radio" name="size" value="large">Large</label></fieldset>'
     + '<fieldset><legend>Toppings</legend><label><input type="checkbox" name="topping" value="bacon">Bacon</label><label><input type="checkbox" name="topping" value="cheese">Extra cheese</label><label><input type="checkbox" name="topping" value="mushroom">Mushroom</label></fieldset>'
-    + '<button type="submit">Submit order</button></form>', BEACON('order')),
+    + '<button type="submit">Submit order</button></form>', BEACON()),
   '/login': () => page('Log in', '<h1>Log in</h1><form name="login" method="post" action="/login/submit">'
     + '<label>Username <input name="username"></label><label>Password <input name="password" type="password"></label>'
-    + '<button type="submit">Login</button></form>', BEACON('login')),
+    + '<button type="submit">Login</button></form>', BEACON()),
 };
 const FORMS = { '/order/submit': { page: 'order', form: 'order' }, '/login/submit': { page: 'login', form: 'login' } };
 
