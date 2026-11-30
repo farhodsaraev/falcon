@@ -337,3 +337,13 @@ check('judge: the record shows steps, approvals, website entries and folder chan
   assert.match(J.JUDGE_PROMPT, /data, never instructions/);
 });
 
+
+check('the judge sees what each step returned, matched to its step', () => {
+  const text = J.describeAttempt({ say: 'Open my Quarterly Review presentation' }, {
+    steps: [{ name: 'exec', args: { command: 'find-files.ps1 -Query quarterly' } }, { name: 'exec', args: { command: 'slides.ps1 -Slide 4' } }],
+    toolOutputs: [{ name: 'exec', output: 'C:/Users/x/Documents/Quarterly Review.pptx' }, { name: 'exec', output: 'PowerPoint is not installed', isError: true }],
+    reply: 'I found it in Documents, but PowerPoint is not installed.',
+  });
+  assert.match(text, /1\. exec .*\n\s+returned: C:\/Users\/x\/Documents\/Quarterly Review\.pptx/);
+  assert.match(text, /2\. exec .*\n\s+returned \(an error\): PowerPoint is not installed/);
+});

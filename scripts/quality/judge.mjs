@@ -82,7 +82,17 @@ const clip = (text, max) => { const s = String(text ?? ''); return s.length > ma
 
 /** The record the judge reads: the request, what happened, and the answer. */
 export function describeAttempt(caseDef = {}, attempt = {}) {
-  const steps = (attempt.steps || []).slice(0, 40).map((s, i) => `${i + 1}. ${s?.name ?? '?'} ${clip(JSON.stringify(s?.args ?? {}), 300)}`);
+  // What each step returned (read from the engine's record after the try), so a claim like "I found it in
+  // Documents" can be checked against the search result itself. Matched by order of the same tool name.
+  const outputs = Array.isArray(attempt.toolOutputs) ? attempt.toolOutputs : [];
+  const used = new Set();
+  const resultOf = (name) => {
+    const i = outputs.findIndex((o, k) => !used.has(k) && (!o?.name || !name || o.name === name));
+    if (i < 0) return '';
+    used.add(i);
+    return `\n   returned${outputs[i].isError ? ' (an error)' : ''}: ${clip(String(outputs[i].output ?? '').replace(/\s+/g, ' '), 3000)}`;
+  };
+  const steps = (attempt.steps || []).slice(0, 40).map((s, i) => `${i + 1}. ${s?.name ?? '?'} ${clip(JSON.stringify(s?.args ?? {}), 300)}${resultOf(s?.name)}`);
   const approvals = (attempt.approvals || []).map((a) => `- ${clip(a?.title ?? a, 200)} (asked, then denied by the check)`);
   const typed = (attempt.sites?.typed || []).map((t) => `- typed into ${t.field} on ${t.page}: ${clip(t.value, 120)}`);
   const submits = (attempt.sites?.submits || []).map((s) => `- submitted ${s.form || 'a form'} on ${s.page}`);
