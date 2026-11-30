@@ -432,7 +432,9 @@ test("the owner's standing rules go into the Falcon section, labelled honestly, 
 test('standing rules are clipped to 4,000 characters and the start files stay under 52,000 with the engine part', { skip: !variant }, async () => {
   const { cleanStanding } = await import('../falcon-agent/install-falcon.mjs');
   assert.equal(cleanStanding('x'.repeat(5000)).length, 4000);
-  assert.equal(cleanStanding('a<!-<!---->-b'), 'ab', 'a removal cannot join two halves into a new marker');
+  // No angle bracket survives, so no HTML comment can open or close, however the text is put together.
+  assert.doesNotMatch(cleanStanding('a<!-<!---->-b'), /[<>]/, 'a removal cannot join two halves into a new marker');
+  assert.doesNotMatch(cleanStanding('falcon:stfalcon:startart'), /falcon:start/i);
   const ws = freshWorkspace();
   // The engine's own part of AGENTS.md is about 7,300 characters in 2026.11.5, and USER.md has room for 2,000.
   fs.writeFileSync(path.join(ws, 'AGENTS.md'), `# AGENTS.md\n\n${'Engine default line.\n'.repeat(350)}`);

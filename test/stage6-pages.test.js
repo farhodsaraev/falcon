@@ -226,7 +226,8 @@ test('cards close honestly: an expired card is gone from a reconnecting window; 
   } finally { live.close(); await s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the Safety text is the same in the window, docs/safety.md and README.md, and claims what is built', () => {
+// The maker's copy only: an installed Falcon (and its self-repair workshop) carries no docs or read-me.
+test('the Safety text is the same in the window, docs/safety.md and README.md, and claims what is built', { skip: !fs.existsSync(path.join(root, 'docs', 'safety.md')) && 'docs are not part of an installed copy' }, () => {
   assert.ok(SAFETY_LINES.length >= 6 && SAFETY_LINES.length <= 8);
   for (const file of ['docs/safety.md', 'README.md']) {
     const text = fs.readFileSync(path.join(root, file), 'utf8');

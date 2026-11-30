@@ -92,7 +92,9 @@ const STANDING_MAX = 4000;
 export function cleanStanding(text, max = STANDING_MAX) {
   const strip = (value) => {
     let out = String(value || '');
-    for (let before = ''; before !== out;) { before = out; out = out.replace(/<!--|-->|(falcon|jarvis):(start|end)/gi, ''); }
+    // No angle brackets at all, so no HTML comment can open or close; then the section markers, until stable.
+    out = out.replace(/[<>]/g, '');
+    for (let before = ''; before !== out;) { before = out; out = out.replace(/(falcon|jarvis):(start|end)/gi, ''); }
     return out;
   };
   return strip(strip(text).trim().slice(0, Math.max(0, max))).trim();
