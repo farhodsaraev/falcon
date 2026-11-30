@@ -159,7 +159,7 @@ test('7.4 the engine\'s "short break" answer for an expired key is replaced by t
   try {
     const text = await f.chat();
     assert.equal(spoken(text), '', 'the engine\'s sentence never reaches the window');
-    assert.match(errorOf(text).text, new RegExp(`^${EXPIRED.replace(/[.]/g, '\\.')}`));
+    assert.match(errorOf(text).text, new RegExp(`^${EXPIRED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     // An ordinary answer still streams.
     const g = await falcon();
     try { assert.equal(spoken(await g.chat()).trim(), 'Hello, sir.'); } finally { await g.server.close(); }
