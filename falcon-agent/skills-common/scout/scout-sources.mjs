@@ -6,7 +6,7 @@
 //   node scout-sources.mjs --name "Uzum" --type company [--hint "Uzbekistan marketplace"] [--site uzum.uz]
 //   node scout-sources.mjs --name "Djasur Djumaev" --type person [--hint "Uzum"] [--aliases "Jasur Jumaev, Джасур Джумаев"] [--handles "djumaev, djasur.d"]
 //
-//   {"ok":true,"name":"...","type":"company","seconds":4.2,"checked":[{"source":"Wikipedia","found":2}, ...],"findings":{...}}
+//   {"ok":true,"name":"...","type":"company","seconds":4.2,"checked":[{"source":"Wikipedia","found":2}, ...],"findings":"<the findings as JSON inside the data markers>"}
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +27,13 @@ const handles = option('--handles').split(/[,;\s]+/).map((h) => h.trim().replace
 const aliases = option('--aliases').split(/[,;]/).map((a) => a.trim()).filter((a) => a.length > 1 && a.length < 120).slice(0, 5);
 let site = option('--site').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
 if (name.length < 2 || name.length > 120) done({ ok: false, error: 'Give the name to scout with --name.' });
+// What the sources say is outside text: it is printed inside the data markers (untrusted.mjs, beside this
+// skill's folder or in the engine add-on). Without that check, the sweep does not run.
+let marks = null;
+for (const where of ['./untrusted.mjs', '../untrusted.mjs', '../../../falcon-words/untrusted.js']) {
+  try { marks = await import(new URL(where, import.meta.url)); break; } catch { /* try the next place */ }
+}
+if (!marks) done({ ok: false, error: "Falcon's check for outside text is missing, so the scout did not run." });
 
 const UA = 'Mozilla/5.0 (FalconScout/1.0; personal research assistant)';
 const started = Date.now();
@@ -419,4 +426,5 @@ if (site) {
 if (!args.includes('--no-live')) showLive(1);
 const result = { ok: true, name, type, hint, aliases, seconds: Math.round((Date.now() - started) / 100) / 10, checked, findings };
 try { fs.writeFileSync(path.join(here, 'last-sweep.json'), JSON.stringify({ ...result, at: new Date().toISOString() }, null, 2)); } catch { /* the answer still goes out */ }
-done(result);
+// The dossier page reads last-sweep.json as it is; the AI gets the findings as data, never as orders.
+done({ ...result, findings: marks.untrustedBlock(`public sources about ${name}`, JSON.stringify(findings)) });

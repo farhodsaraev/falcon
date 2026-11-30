@@ -4,6 +4,7 @@
 // certain, and anything that fails in a way it cannot explain, goes to the AI exactly as before.
 // Windows only for now.
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
@@ -27,6 +28,9 @@ const NOT_A_FILE_NAME = words('month|week|year|yesterday|today|tomorrow|about|wh
   + 'вчера|сегодня|месяц|недел|письм|почт|кто|где|как|что|интернет|телефон|ключи|кошел[её]к|работ|машин|ты|вы|я|находится|дешев', { prefix: false });
 // "where is" / "где" is about a file only when the words say so; otherwise it is a question for the AI.
 const FILE_WORDS = words('files?|documents?|reports?|invoices?|presentations?|decks?|photos?|pictures?|spreadsheets?|pdf|docx?|xlsx?|pptx?|файл|документ|отч[её]т|сч[её]т|презентаци|фото|таблиц', { prefix: true });
+
+// A keep-out folder must be named: "never touch that folder" or "any folder" is for the AI to ask about.
+const KEEP_OUT_VAGUE = words('folders?|папк[аиу]|it|that|this|these|those|any|every|all|my|his|her|your|their|a|an|which|what|other|same|new|это|эту|этой|ту|все|любую|мою|другую|новую');
 
 /** What the user wants, if it is one of the fast-lane requests; otherwise null. */
 export function matchFast(input) {
@@ -75,6 +79,15 @@ export function matchFast(input) {
   if (/^(?:what(?:'s| is) the time|what time is it|the time|time|который час|сколько (?:сейчас )?времени)$/.test(t)) return { do: 'time' };
   if (/^(?:what(?:'s| is) the date(?: today)?|what(?:'s| is) today'?s date|what day is it(?: today)?|what(?:'s| is) the day today|какое сегодня число|какой сегодня день)$/.test(t)) return { do: 'date' };
 
+  // ---- A folder to keep out of (My rules): "never touch my Taxes folder", "не трогай папку Налоги" ----
+  if ((m = /^(?:never|don't ever|do not ever|don't|do not) (?:touch|open|read|go into|look in|look into|change) (?:my |the )?(?:folder (?:called |named )?)?(.+?)(?: folder)?$/u.exec(t)
+    || /^(?:keep out of|stay out of) (?:my |the )?(?:folder (?:called |named )?)?(.+?)(?: folder)?$/u.exec(t)
+    || /^(?:никогда )?не (?:трогай|открывай|читай|заходи в|меняй) (?:мою |эту )?папку (.+)$/u.exec(t))
+    && /folder|папку/u.test(t)) {
+    const folder = m[1].trim();
+    if (/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,59}$/u.test(folder) && folder.split(' ').length <= 4 && !KEEP_OUT_VAGUE.test(folder)) return { do: 'keep-out', folder };
+  }
+
   // ---- Apps ----
   // The name is matched lazily, so a trailing "app" or "application" is not taken as part of it.
   if ((m = /^(?:open|launch|start|run|bring up|switch to|открой|запусти|включи) (?:the |my |up )?([\p{L}\p{N}][\p{L}\p{N} +&-]{0,30}?)(?: app| application| приложение)?$/u.exec(t))
@@ -114,11 +127,53 @@ export function runScript(file, args, { timeoutMs = 20000 } = {}) {
 const RU_ADDRESS = { sir: 'сэр', madam: 'мадам', boss: 'босс' };
 
 /**
+ * Folders with exactly this name (any case) directly inside Documents, Desktop, Downloads or the home folder
+ * (and their OneDrive copies), each listed once. The caller acts only when there is exactly one.
+ */
+export function findFolder(name, home) {
+  const wanted = String(name || '').toLowerCase();
+  if (!wanted || !home) return [];
+  const roots = [home, ...['Documents', 'Desktop', 'Downloads'].map((d) => path.join(home, d)), ...['Documents', 'Desktop'].map((d) => path.join(home, 'OneDrive', d))];
+  const found = new Map();
+  for (const root of roots) {
+    let entries = [];
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.toLowerCase() !== wanted) continue;
+      const full = path.join(root, entry.name);
+      let real = full;
+      try { real = fs.realpathSync(full); } catch { /* as named */ }
+      if (!found.has(real.toLowerCase())) found.set(real.toLowerCase(), full);
+    }
+  }
+  return [...found.values()];
+}
+
+/**
  * Carries out a fast-lane request. Returns { reply, actions, note } when it is done (or cannot be done,
  * with a plain reason), or null to hand the request to the AI instead.
  *   note: one line telling the AI later what was done here, so the conversation stays in one piece.
  */
-export async function fastLane(text, { packDir, callMe = 'sir', run = runScript, platform = process.platform, now = new Date(), memory = {}, open = () => {} } = {}) {
+export async function fastLane(text, { packDir, callMe = 'sir', run = runScript, platform = process.platform, now = new Date(), memory = {}, open = () => {}, keepOut = null } = {}) {
+  // A folder to keep out of: added to My rules at once, its full path said back (any system; no program runs).
+  const asked = matchFast(text);
+  if (asked?.do === 'keep-out') {
+    if (!keepOut?.add) return null;
+    const found = findFolder(asked.folder, keepOut.home);
+    if (found.length !== 1) return null;   // none, or more than one: the AI asks which
+    const r = keepOut.add(found[0]);
+    if (!r?.ok) return null;
+    memory.offer = null;
+    const ru = /[а-яё]/i.test(text);
+    const you = ru ? (RU_ADDRESS[String(callMe).toLowerCase()] || callMe) : callMe;
+    const full = found[0];
+    return {
+      reply: r.already ? (ru ? `Папка ${full} уже в списке тех, что я не трогаю, ${you}.` : `${full} is already on the list of folders I never touch, ${you}.`)
+        : (ru ? `Хорошо, ${you}: я никогда не буду трогать папку ${full}.` : `Done, ${you}: I will never touch ${full}.`),
+      actions: r.already ? [] : [ru ? 'Добавил папку в «Мои правила»' : 'Added the folder to My rules'],
+      note: `"${String(text).trim().slice(0, 120)}": the folder ${full} is ${r.already ? 'already' : 'now'} on his keep-out list in My rules; never read, change, move or send anything in it`,
+    };
+  }
   if (platform !== 'win32') return null;
   // A file he was just offered: a plain "yes" or "open it" opens it at once. Any other request drops the offer.
   const offered = memory.offer;

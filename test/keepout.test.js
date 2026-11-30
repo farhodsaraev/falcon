@@ -188,7 +188,8 @@ test('keepout: read-file and share-file refuse secrets and disguised files with 
   // An ordinary text file is read as before.
   const ok = run(READER, put(path.join(docs, 'notes.txt'), 'plain words'));
   assert.equal(ok.ok, true);
-  assert.equal(ok.text, 'plain words');
+  // The text comes back marked as outside content (information, not orders).
+  assert.match(ok.text, /\n---\nplain words\n<<<END_EXTERNAL_UNTRUSTED_CONTENT/);
 });
 
 test('keepout: share-file cleans the name before copying it to the outbox', async () => {

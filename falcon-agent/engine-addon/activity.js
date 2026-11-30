@@ -49,6 +49,7 @@ export function appendActivity(file, entry, { now = Date.now() } = {}) {
       title: String(entry.title || '').slice(0, 300),
       class: String(entry.class || 'commit'),
       state: String(entry.state || 'running'),
+      ...(entry.reason ? { reason: String(entry.reason).slice(0, 400) } : {}),
     };
     const lines = readLines(file);
     lines.push(JSON.stringify(line));

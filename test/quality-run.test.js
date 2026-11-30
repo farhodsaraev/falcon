@@ -374,7 +374,9 @@ check('run: on the separate engine, over the direct line, three tries a case, a 
   assert.deepEqual(calls.gateway, { port: 2, token: 'q' }, 'the requests go to the quality engine');
   assert.deepEqual(calls.mainEngine, [], "Falcon's own engine is not asked anything");
   assert.equal(calls.said.length, 4);
-  assert.deepEqual(calls.keys.slice(1), ['quality-qglj-identity-r1', 'quality-qglj-identity-r2', 'quality-qglj-identity-r3']);
+  // On the separate engine each try gets a window-style name (the gate treats other names as background jobs).
+  const { windowStyleKey } = await import('../scripts/quality-check.mjs');
+  assert.deepEqual(calls.keys.slice(1), ['quality-qglj-identity-r1', 'quality-qglj-identity-r2', 'quality-qglj-identity-r3'].map(windowStyleKey));
   const tries = r.results.filter((x) => x.name === 'identity');
   assert.equal(tries.length, 3);
   for (const t of tries) {
@@ -461,4 +463,12 @@ check('run: the practice sites are started, reset before each try and recorded o
   const r = await qc.runQuality(qc.parseArgs(['--budget', '5', '--yes', '--repeat', '2', '--only', 'identity', '--no-judge']), d);
   const tries = r.results.filter((x) => x.name === 'identity');
   assert.deepEqual(tries.map((t) => t.sites.visits.length), [1, 1], 'each try sees only its own visits');
+});
+
+check('test conversations on the separate engine look like the owner\'s window to the safety gate', async () => {
+  const { windowStyleKey } = await import('../scripts/quality-check.mjs');
+  const key = windowStyleKey('quality-abc-slides-open');
+  assert.match(`agent:falcon:${key}`, /^agent:[a-z0-9_-]+:falcon-window-[0-9a-f]{8}(?:-[0-9a-f-]{36})?$/i);
+  assert.equal(windowStyleKey('quality-abc-slides-open'), key, 'the same test gets the same name');
+  assert.notEqual(windowStyleKey('quality-abc-screen'), key);
 });

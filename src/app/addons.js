@@ -13,18 +13,44 @@ import path from 'node:path';
 export const ADDONS_DIR = path.join('falcon-agent', 'addons');
 const ADDON_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
-/** The add-ons in a copy of Falcon: [{ name, dir, id, manifest }]. Folders without a readable manifest are left out. */
-export function listAddons(appRoot) {
-  const root = path.join(appRoot, ADDONS_DIR);
+const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const ACTION_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * The tools an add-on declares (Nod plan 6.7): the engine requires every tool an add-on registers to be listed in
+ * its manifest's `contracts.tools`, so that list is what Falcon's tool allowlist admits. A tool whose parameters
+ * carry an `action` field must also name its allowed actions; the add-on gives them in an optional
+ * `tool-actions.json` beside the manifest: { "<tool>": ["action", ...] }. Only declared tools count.
+ */
+export function declaredTools(dir, manifest = {}) {
+  const listed = Array.isArray(manifest?.contracts?.tools) ? manifest.contracts.tools : [];
+  const tools = [...new Set(listed.map(String).filter((t) => TOOL_NAME.test(t)))];
+  const toolActions = {};
+  let given = {};
+  try { given = JSON.parse(fs.readFileSync(path.join(dir, 'tool-actions.json'), 'utf8')) || {}; } catch { /* none */ }
+  for (const tool of tools) {
+    const list = given && typeof given === 'object' && Array.isArray(given[tool]) ? given[tool] : null;
+    if (list) toolActions[tool] = [...new Set(list.map(String).filter((a) => ACTION_NAME.test(a)))];
+  }
+  return { tools, toolActions };
+}
+
+/** The add-ons in one folder: [{ name, dir, id, manifest, tools, toolActions }]. Folders without a readable manifest are left out. */
+export function listAddonsIn(root) {
   let names = [];
   try { names = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
   return names.flatMap((name) => {
     const dir = path.join(root, name);
     try {
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'openclaw.plugin.json'), 'utf8'));
-      return ADDON_ID.test(String(manifest.id || '')) ? [{ name, dir, id: manifest.id, manifest }] : [];
+      return ADDON_ID.test(String(manifest.id || '')) ? [{ name, dir, id: manifest.id, manifest, ...declaredTools(dir, manifest) }] : [];
     } catch { return []; }
   });
+}
+
+/** The add-ons in a copy of Falcon: [{ name, dir, id, manifest, tools, toolActions }]. */
+export function listAddons(appRoot) {
+  return listAddonsIn(path.join(appRoot, ADDONS_DIR));
 }
 
 export function lastJson(out) {

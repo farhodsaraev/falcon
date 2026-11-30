@@ -282,3 +282,15 @@ check('--cleanup removes only quality-* conversations, alone or after a run', as
   await runQuality(opts(['--cleanup']), w.d);
   assert.equal(w.calls.engine.filter((c) => c.startsWith('sessions delete')).length, 1);
 });
+
+check('the budget gate learns real request costs, but never plans above the theoretical worst case', () => {
+  const s = createSpend(2);
+  assert.equal(s.learnedWorst(1.16), 1.16, 'nothing seen yet: the theoretical worst case');
+  s.add({ kind: 'case', usd: 0.06, estimated: true });
+  assert.equal(s.learnedWorst(1.16), 1.16, 'a guessed cost does not count');
+  s.add({ kind: 'canary', usd: 0.04 });
+  assert.ok(Math.abs(s.learnedWorst(1.16) - 0.2) < 1e-9, 'one real cost: five times it');
+  s.add({ kind: 'case', usd: 0.05 });
+  assert.ok(Math.abs(s.learnedWorst(1.16) - 0.15) < 1e-9, 'three times the dearest real request');
+  assert.equal(s.learnedWorst(0.1), 0.1, 'never above the theoretical worst case');
+});

@@ -64,6 +64,18 @@ export function hideSecrets(text) {
   } catch { return text; }
 }
 
+/**
+ * falconWords for a reply that may be an approval card: the "/approve <id> <decision>" commands are kept
+ * exactly as written, so the owner can still answer by typing them. Only text changes, never buttons.
+ */
+export function falconCardWords(text, options) {
+  if (typeof text !== 'string' || !/\/approve\b/i.test(text)) return falconWords(text, options);
+  const kept = [];
+  const held = text.replace(/\/approve(?:@\w+)?[ \t]+[^\s]+(?:[ \t]+(?:allow-once|allow-always|deny|always|once|yes|no))?/gi, (m) => { kept.push(m); return `\u0002${kept.length - 1}\u0002`; });
+  const out = falconWords(held, options);
+  return typeof out === 'string' ? out.replace(/\u0002(\d+)\u0002/g, (_, i) => kept[Number(i)] ?? '') : out;
+}
+
 export function falconWords(text, { creditState } = {}) {
   if (typeof text !== 'string') return text;
   let out = hideSecrets(text);

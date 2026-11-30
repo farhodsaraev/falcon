@@ -104,6 +104,18 @@ const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8
  * The quality engine's settings, written fresh. From the main engine's settings (`main`, read only) it takes the
  * AI model choice, the model providers and the sign-in profiles; nothing else (no channels, jobs or plugins).
  */
+/** The main engine's switches for built-in parts: every plugin entry except ones loaded from Falcon's own folders. */
+export function builtInPlugins(main = {}) {
+  const entries = main?.plugins?.entries;
+  if (!entries || typeof entries !== 'object') return null;
+  const own = new Set(['falcon-words']);
+  for (const dir of main?.plugins?.load?.paths || []) {
+    try { own.add(String(JSON.parse(fs.readFileSync(path.join(String(dir), 'openclaw.plugin.json'), 'utf8')).id || '')); } catch { /* not readable */ }
+  }
+  const kept = Object.fromEntries(Object.entries(entries).filter(([id, v]) => !own.has(id) && v && typeof v === 'object'));
+  return Object.keys(kept).length ? kept : null;
+}
+
 export function qualityConfig({ main = {}, port, token, workspace }) {
   const defaults = main?.agents?.defaults || {};
   const agentsList = Array.isArray(main?.agents?.list)
@@ -122,6 +134,10 @@ export function qualityConfig({ main = {}, port, token, workspace }) {
     },
     ...(main?.models ? { models: main.models } : {}),
     ...(main?.auth ? { auth: main.auth } : {}),
+    // The engine's own switches for its built-in parts (the OpenAI connector, which knows the model list,
+    // desktop control and the rest), copied; Falcon's own add-ons are left out, as the Falcon pack's install
+    // here loads them from its own copies.
+    ...(builtInPlugins(main) ? { plugins: { entries: builtInPlugins(main) } } : {}),
     // The engine's own empty browser, never the owner's signed-in Chrome; loopback allowed here only.
     browser: { defaultProfile: 'openclaw', ssrfPolicy: { allowedHostnames: LOOPBACK_HOSTS } },
     tools: { web: { fetch: { ssrfPolicy: { allowedHostnames: LOOPBACK_HOSTS } } } },
@@ -173,7 +189,7 @@ const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function createQualityEngine({
   label, home = os.homedir(), mainHome, baseRunEngine, spawnEngine = defaultSpawn, killEngine = defaultKill,
   probe = defaultProbe, install, isFree = portFree, log = () => {}, sleep = defaultSleep, readyTimeoutMs = 180000,
-  random = Math.random, callMe = 'sir',
+  random = Math.random, callMe = 'sir', apiKeys = {},
 } = {}) {
   if (!validLabel(label)) throw new Error(`Not a quality label: ${label}`);
   const dir = qualityDir(label, home);
@@ -223,6 +239,14 @@ export function createQualityEngine({
       } catch { /* none */ }
     }
     fs.writeFileSync(path.join(dir, 'profile.json'), JSON.stringify({ callMe }));
+    // Keys the main engine keeps in its own database (not in .env) are handed over here: on standard
+    // input, into this engine's own store only, before its gateway starts. Never on a command line or in a log.
+    for (const [provider, key] of Object.entries(apiKeys || {})) {
+      if (!/^(openai|openrouter|anthropic)$/.test(provider) || typeof key !== 'string' || key.length < 20) continue;
+      const saved = await runEngine(['models', 'auth', 'paste-api-key', '--provider', provider], { input: `${key}
+`, timeoutMs: 120000 });
+      if (saved.code !== 0) throw new Error(`the ${provider} key could not be given to the quality engine`);
+    }
 
     // The gateway, in the foreground, as this run's child.
     const args = engineArgs(label, ['gateway', 'run', '--port', String(port), '--bind', 'loopback']);

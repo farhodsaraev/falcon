@@ -106,6 +106,10 @@ export const falcon = {
   // The safety checks' switch (Settings > About): { off }.
   gate: () => call('GET', '/api/gate'),
   setGate: (off) => call('POST', '/api/gate', { off }),
+  rules: () => call('GET', '/api/rules'),
+  changeRules: (change) => call('POST', '/api/rules', change, { timeoutMs: 3 * MINUTE }),
+  activity: () => call('GET', '/api/activity'),
+  clearActivity: () => call('POST', '/api/activity/clear'),
   profile: () => call('GET', '/api/profile'),
   saveProfile: (profile) => call('POST', '/api/profile', profile, { timeoutMs: MINUTE }),
   saveKey: (key, model) => call('POST', '/api/key', { key, model }, { timeoutMs: 0 }),

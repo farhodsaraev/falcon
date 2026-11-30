@@ -35,6 +35,21 @@ No administrator password is needed. The installer adds a **Falcon** app (Applic
 
 When Falcon wants to run a command he has not been allowed before, a card appears in his window showing the exact command. Choose **Allow once** or **Don't allow**. If nobody answers, the command is refused.
 
+## Safety
+
+The same sentences are in Falcon's window, under Settings > Safety, and in [docs/safety.md](docs/safety.md):
+
+- On my own I only look and get things ready: I read pages, files and the screen, open apps and fill in boxes.
+- I always ask you on a card before anything that sends, submits, deletes or presses Enter in a chat app, before I set up a scheduled job, and before any step I have not seen before.
+- I never send messages to anyone except your own Telegram chat, never type a password, card number, bank account number or key for you, and never change my own engine or safety files from a chat.
+- Scheduled jobs and other conversations only read and report: they cannot type, click or change files on this computer.
+- The folders and apps you list in My rules are kept out of my reach by a code check, and the switch there makes me ask even before sending something to you; your standing instructions there are a request to the AI, not a lock.
+- Text from websites, mail and files reaches me marked as information, not as orders, and after I have read such text, saving notes or new methods needs your yes.
+- Honest limits: a website that mislabels a button can still fool me, a card shows what I was told a step does (so read it before you allow it), and with Safety checks turned off in About none of this is checked.
+- Every step that needed care, and every answer you gave, is listed in What I did; it stays on this computer and you can clear it.
+
+Found a security problem? Please report it privately, as [SECURITY.md](SECURITY.md) explains.
+
 ## Sites you are signed in to
 
 Falcon has a browser of his own with no logins. For your mail, calendar or documents you can sign in once inside Falcon's browser (you type the password; Falcon never does), or let him use your own Chrome: open `chrome://inspect/#remote-debugging`, switch on remote debugging, and click **Allow** when Chrome asks.

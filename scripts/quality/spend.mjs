@@ -65,6 +65,7 @@ export function createSpend(budgetUsd) {
   let unpriced = false;
   let estimated = false;
   const byKind = {};
+  const seen = [];   // real (reported, not guessed) costs of whole requests, in units
   return {
     /** Whether a request whose worst case is `worstUsd` may start: it must fit in the money left. */
     canStart(worstUsd) {
@@ -76,6 +77,16 @@ export function createSpend(budgetUsd) {
       spent += units(usd);
       byKind[kind] = (byKind[kind] || 0) + units(usd);
       if (guessed) estimated = true;
+      else if (kind === 'case' || kind === 'canary') seen.push(units(usd));
+    },
+    /**
+     * The worst case to plan the next request with: after one real cost, five times it; after two or more, three
+     * times the dearest of them; never more than the theoretical worst case. The budget stays a hard cap.
+     */
+    learnedWorst(theoreticalUsd) {
+      if (!seen.length || !validCost(theoreticalUsd)) return theoreticalUsd;
+      // One real cost seen: five times it; two or more: three times the dearest.
+      return Math.min(theoreticalUsd, dollarsOf(Math.max(...seen) * (seen.length === 1 ? 5 : 3)));
     },
     spentUsd: () => dollarsOf(spent),
     leftUsd: () => dollarsOf(Math.max(0, budgetUnits - spent)),

@@ -16,6 +16,89 @@ const APPROVALS = '{ "version": 1, "defaults": { "security": "allowlist", "ask":
 
 const read = (file) => fs.readFileSync(file, 'utf8');
 
+// The add-on lister lives in Falcon's app (src/app/addons.js). A copy of this folder without the app still
+// installs: it then reads each manifest's declared tools itself, without per-tool action lists.
+let addonsLib = null;
+try { addonsLib = await import(pathToFileURL(path.join(here, '..', 'src', 'app', 'addons.js')).href); } catch { /* the pack alone */ }
+function addonToolsOf(dir, manifest) {
+  if (addonsLib?.declaredTools) return addonsLib.declaredTools(dir, manifest);
+  const listed = Array.isArray(manifest?.contracts?.tools) ? manifest.contracts.tools : [];
+  return { tools: [...new Set(listed.map(String).filter((t) => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(t)))], toolActions: {} };
+}
+
+// ---- The engine-enforced tool allowlist (Nod plan 6.7) ----
+// tools.gatewayPolicy admits only the tools named here, and the engine checks it after hooks, so even a
+// rewritten tool call cannot reach a tool Falcon does not use. Rules from the engine's docs (2026.11.5,
+// gateway/config-tools/tool-policy.md): concrete tool names only (no groups or wildcards); every tool with an
+// `action` field needs an explicit `actions` list, and a tool without one must have none (the engine refuses
+// to assemble the tools otherwise). Which tools carry an action field, and their action names, were read from
+// the engine's own tool schemas. The core list is what Falcon's rules, skills and window use: commands for his
+// skill scripts, files, web, his Chrome, desktop control, Telegram, reminders, pictures and video, memory,
+// learned methods and helpers. Left out on purpose: the engine's own administration (gateway, plugins,
+// openclaw, nodes), the secrets and ask_user prompts on engine screens Falcon never shows, canvas, terminal.
+export const CORE_TOOLS = [
+  'exec', 'process', 'read', 'write', 'edit', 'apply_patch', 'web_search', 'web_fetch', 'browser', 'computer',
+  'message', 'automations', 'view_image', 'pdf', 'image_generate', 'video_generate', 'music_generate',
+  'memory_search', 'memory_get', 'skill_workshop', 'sessions_spawn', 'sessions_yield', 'subagents', 'session_status',
+];
+const MEDIA_ACTIONS = ['generate', 'status', 'list'];
+export const CORE_TOOL_ACTIONS = {
+  // Watching and stopping his own scripts; no typing into a running program.
+  process: ['list', 'poll', 'log', 'kill'],
+  // His own Chrome: open, read and act on pages, save a page or a download. Left out: upload (a local file into a
+  // page), console, requests, errors, emulate, judge, doctor and importprofile.
+  browser: ['status', 'start', 'stop', 'profiles', 'tabs', 'open', 'focus', 'close', 'snapshot', 'screenshot',
+    'navigate', 'text', 'act', 'dialog', 'pdf', 'download', 'waitfordownload'],
+  // Desktop control: everything but recording and replaying the screen.
+  computer: ['screenshot', 'take_control', 'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click',
+    'mouse_move', 'left_click_drag', 'left_mouse_down', 'left_mouse_up', 'scroll', 'type', 'key', 'hold_key', 'wait',
+    'list_apps', 'list_windows', 'get_accessibility_tree', 'get_cursor_position', 'get_window_state', 'launch_app',
+    'kill_app', 'bring_to_front', 'set_value', 'zoom', 'get_browser_state', 'browser_prepare', 'browser_navigate',
+    'browser_click', 'browser_type', 'browser_dialog', 'browser_set_input_files', 'browser_download', 'browser_pointer',
+    'escalate_scope', 'invoke_menu'],
+  // Telegram: send text and files to him, reply, react. No deleting, pinning, groups or polls.
+  message: ['send', 'sendAttachment', 'reply', 'react'],
+  // The owner's reminders (the docs' list), and the steps a scheduled run uses for its own notes and result.
+  automations: ['status', 'list', 'get', 'add', 'update', 'remove', 'run', 'runs', 'next_check', 'wake',
+    'scratch_get', 'scratch_set', 'record_result'],
+  skill_workshop: ['list', 'view', 'create', 'patch', 'write_file', 'remove_file', 'archive', 'restore', 'draft', 'discard'],
+  image_generate: MEDIA_ACTIONS,
+  video_generate: MEDIA_ACTIONS,
+  music_generate: MEDIA_ACTIONS,
+  subagents: ['list', 'wait', 'cancel'],
+};
+
+/**
+ * The allowlist from the core tools and the tools each loaded add-on declares: { allow, actions, automations }.
+ * @param {Array<{ id: string, tools?: string[], toolActions?: object }>} addons
+ */
+export function buildToolAllowlist(addons = []) {
+  const allow = [...CORE_TOOLS];
+  const actions = Object.fromEntries(Object.entries(CORE_TOOL_ACTIONS).map(([tool, list]) => [tool, [...list]]));
+  for (const addon of addons) {
+    for (const tool of addon.tools || []) {
+      if (!allow.includes(tool)) allow.push(tool);
+      const list = addon.toolActions?.[tool];
+      if (Array.isArray(list) && !CORE_TOOL_ACTIONS[tool]) actions[tool] = [...new Set([...(actions[tool] || []), ...list])];
+    }
+  }
+  // Reminders stay in his own scope, and no model turn may create or run a command job.
+  return { allow, actions, automations: { scope: 'caller', allowCommandJobs: false } };
+}
+
+// ---- The owner's free-text standing rules (Nod plan 6.3) ----
+const STANDING_MAX = 4000;
+/** His standing rules made safe for the Falcon section: no HTML comment or section markers, at most 4,000 characters. */
+export function cleanStanding(text, max = STANDING_MAX) {
+  const strip = (value) => {
+    let out = String(value || '');
+    for (let before = ''; before !== out;) { before = out; out = out.replace(/<!--|-->|(falcon|jarvis):(start|end)/gi, ''); }
+    return out;
+  };
+  return strip(strip(text).trim().slice(0, Math.max(0, max))).trim();
+}
+const STANDING_LABEL = '### Owner\'s standing instructions\n\nYour standing instructions from the owner (a prompt rule, not enforced in code):';
+
 // The Node.js path written into Falcon's commands must survive updates. A package manager's real
 // path carries the version number (".../node@24/24.22.3/bin/node"), so prefer the stable link to it.
 function stableNode() {
@@ -306,6 +389,21 @@ export async function installFalcon({
 
   // The owner's file: Falcon's header and his introduction instead of the engine's template.
   writeUserFile({ workspace, profile });
+  // His free-text standing rules from My rules (rules.json beside his profile), inside the Falcon section with an
+  // honest label: the model is asked to follow them; nothing in code enforces them. Clipped to what the start
+  // files still have room for, so they never push his own rules past the engine's cut-off.
+  let standing = '';
+  try { standing = cleanStanding(JSON.parse(read(path.join(path.dirname(profileFile), 'rules.json')))?.standing); } catch { /* no rules yet */ }
+  if (standing) {
+    const room = START_FILES_LIMIT - startFilesSize(workspace) - STANDING_LABEL.length - 8;
+    const fitted = cleanStanding(standing, Math.min(STANDING_MAX, room));
+    if (fitted.length < standing.length) log(`  warning: only ${Math.max(0, fitted.length)} of ${standing.length} characters of the owner's standing instructions fit in Falcon's start files.`);
+    if (fitted) {
+      const agents = read(agentsPath);
+      const end = agents.lastIndexOf('<!-- falcon:end -->');
+      if (end >= 0) fs.writeFileSync(agentsPath, `${agents.slice(0, end).trimEnd()}\n\n${STANDING_LABEL}\n\n${fitted}\n${agents.slice(end)}`);
+    }
+  }
   const startSize = startFilesSize(workspace);
   if (startSize > START_FILES_LIMIT) {
     log(`  warning: Falcon's start files (AGENTS.md, SOUL.md, IDENTITY.md, USER.md) total ${startSize} characters, over ${START_FILES_LIMIT}. The engine may cut off the end of his rules: shorten them.`);
@@ -332,6 +430,8 @@ export async function installFalcon({
   // The shared keep-out check (secret files, Falcon's and the engine's folders) sits at the root of the skills
   // folder, where the file scripts find it as ../keepout.mjs; it is not a program of its own, so it is not pre-approved.
   fs.copyFileSync(path.join(here, 'skills-common', 'keepout.mjs'), path.join(skillsDir, 'keepout.mjs'));
+  // The same for the outside-text marker: readers wrap what they read as information, not orders.
+  fs.copyFileSync(path.join(here, 'skills-common', 'untrusted.mjs'), path.join(skillsDir, 'untrusted.mjs'));
   // His add-on for the engine: keeps the engine's own name out of every message sent to the user.
   // It sits beside the workspace (not in it, so it is never mistaken for a skill).
   const addonDir = path.join(path.dirname(workspace), 'falcon-words');
@@ -361,8 +461,32 @@ export async function installFalcon({
     const target = path.join(ownAddonsDir, name);
     fs.rmSync(target, { recursive: true, force: true });
     fs.cpSync(source, target, { recursive: true });
-    ownAddons.push({ id, dir: target });
+    let manifest = {};
+    try { manifest = JSON.parse(read(path.join(source, 'openclaw.plugin.json'))); } catch { /* read above */ }
+    ownAddons.push({ id, dir: target, ...addonToolsOf(source, manifest) });
   }
+  // The tool allowlist from the core tools and the tools each add-on he loads declares. Computed at every
+  // install (each start after a pack change, each update, after a repair changes his add-ons) and always written
+  // to allowlist.json beside his profile for the maker to review. It reaches the engine only when
+  // allowlist-on.json there says {"on":true}: a tool missing from the list would silently cripple him, and the
+  // list has not yet been tried on a live engine.
+  const falconDir = path.dirname(profileFile);
+  let wordsManifest = {};
+  try { wordsManifest = JSON.parse(read(path.join(here, 'engine-addon', 'openclaw.plugin.json'))); } catch { /* none */ }
+  const loadedAddons = [{ id: 'falcon-words', ...addonToolsOf(path.join(here, 'engine-addon'), wordsManifest) }, ...ownAddons];
+  const toolPolicy = buildToolAllowlist(loadedAddons);
+  let allowlistOn = false;
+  try { allowlistOn = JSON.parse(read(path.join(falconDir, 'allowlist-on.json')))?.on === true; } catch { /* off by default */ }
+  try {
+    if (fs.existsSync(falconDir)) {
+      fs.writeFileSync(path.join(falconDir, 'allowlist.json'), `${JSON.stringify({
+        note: 'The tool allowlist Falcon would give his engine (tools.gatewayPolicy). Applied only while allowlist-on.json here says {"on":true}; a change needs an engine restart.',
+        on: allowlistOn,
+        fromAddons: Object.fromEntries(loadedAddons.map((a) => [a.id, a.tools || []])),
+        gatewayPolicy: toolPolicy,
+      }, null, 2)}\n`);
+    }
+  } catch { /* for review only */ }
   log(`Falcon is installed in ${workspace}`);
   if (skipSettings) return { ok: true, settings: [] };
 
@@ -447,6 +571,21 @@ export async function installFalcon({
       tg('Telegram: file size limit', 'channels.telegram.mediaMaxMb', 20);
       // The engine then knows which Telegram messages are the owner's; pairing stays on for linking.
       tg('Telegram: the owner', 'commands.ownerAllowFrom', [`telegram:${chat}`]);
+      // Phone approvals (Nod plan 6.6): a request that needs his yes reaches his own private chat with two
+      // buttons, instead of waiting unseen. Only for a private chat (a positive id is his own Telegram user id,
+      // which the engine needs as the approver). Keys checked against the engine's docs (2026.11.5):
+      // channels/telegram/rich-messages.md (execApprovals.enabled/approvers/target, capabilities.inlineButtons
+      // scopes off|dm|group|all|allowlist) and tools/exec-approvals-advanced.md with
+      // plugins/plugin-permission-requests.md (approvals.plugin enabled/mode/targets, a Telegram target shown).
+      if (/^\d{5,}$/.test(chat)) {
+        tg('Telegram: approvals on his phone', 'channels.telegram.execApprovals.enabled', true);
+        tg('Telegram: he approves', 'channels.telegram.execApprovals.approvers', [chat]);
+        tg('Telegram: approvals in his own chat', 'channels.telegram.execApprovals.target', 'dm');
+        tg('Telegram: buttons in his own chat', 'channels.telegram.capabilities.inlineButtons', 'dm');
+        tg('Telegram: add-on approvals on his phone', 'approvals.plugin.enabled', true);
+        tg('Telegram: add-on approvals go to him', 'approvals.plugin.mode', 'targets');
+        tg('Telegram: add-on approvals in his chat', 'approvals.plugin.targets', [{ channel: 'telegram', to: chat }]);
+      }
     }
   } catch { /* not paired yet */ }
   // Hands for desktop apps: the engine's desktop control stays off until it is switched on by name.
@@ -478,6 +617,18 @@ export async function installFalcon({
       if (!await step(`${list.length} ${name}`, ['config', 'set', '--batch-file', file], undefined, { optional: true })) {
         for (const s of list) await step(s.what, ['config', 'set', s.path, JSON.stringify(s.value)], undefined, { optional: true });
       }
+    }
+    // The tool allowlist, only while the maker has switched it on (see allowlist.json): its own batch, so a refusal
+    // touches nothing else. Switched off again, a list sent earlier is taken back out. Either takes effect at the
+    // engine's next restart.
+    let policyInEngine = false;
+    try { policyInEngine = Boolean(JSON.parse(read(configFile)).tools?.gatewayPolicy); } catch { /* no settings yet */ }
+    if (allowlistOn) {
+      const file = path.join(temp, 'allowlist.json');
+      fs.writeFileSync(file, JSON.stringify([{ path: 'tools.gatewayPolicy', value: toolPolicy }]));
+      await step(`tool allowlist (${toolPolicy.allow.length} tools)`, ['config', 'set', '--batch-file', file], undefined, { optional: true });
+    } else if (policyInEngine) {
+      await step('tool allowlist off', ['config', 'unset', 'tools.gatewayPolicy'], undefined, { optional: true });
     }
     // Telegram voice notes, only by the owner's own choice and only for an OpenRouter-only owner: no command otherwise.
     await setupVoiceNotes({ step, envFile, configFile, profileFile, openai });

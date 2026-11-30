@@ -7,6 +7,11 @@
 //   own-settings changes Falcon himself: a scheduled job, a skill (owner runs only, with a card)
 //   blocked     never done, with a plain reason Falcon can act on
 // Background runs (scheduled jobs, other sessions, strangers) only read and report.
+// Taint (6.2): once a conversation reads outside content (a page, a mail, a downloaded file), it stays marked
+// until a new chat or 30 quiet minutes; while marked, changes to the owner's notes, Falcon's instructions and
+// skills, input into apps, risky clicks on pages and data-carrying web addresses all ask the owner first.
+// The owner's rules (rules.json, 6.3) are read live: ask even before sending to me, never-touch apps,
+// keep-out folders.
 // Kill switch for the owner: <falcon folder>/gate-off.json with {"off": true} turns the gate off.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +21,7 @@ import { secretTextSpans } from './redact.js';
 import { secretKind, ibanPrefix } from './detectors.js';
 import { appendActivity, settleActivity, markLeftovers } from './activity.js';
 import { keepOut } from './keepout.js';   // a byte-for-byte copy of falcon-agent/skills-common/keepout.mjs
+import { readRules, normalizeRules } from './tools.js';
 
 // ---- Plain reasons (Falcon reads these and acts on them) ----
 export const REASONS = {
@@ -37,10 +43,17 @@ export const REASONS = {
   backgroundBrowser: "The owner's own Chrome is used only when the owner asks, not in a background job. Use your own browser (profile \"openclaw\") for public pages, or tell the owner.",
   backgroundSettings: 'Scheduled jobs and skills are set up or changed only when the owner asks for it directly. Tell the owner what you would change.',
   backgroundExec: 'A background job only reads and reports; this command waits for the owner. Tell the owner what you would run.',
+  taintMemory: "A background memory step cannot change the owner's notes, instructions or skills after outside content was read in this conversation. Leave it for the owner to ask.",
+  timeout: 'The owner did not answer in time, so I did not do it. Do not try again; tell the owner what you were about to do.',
+  neverTouch: 'The owner asked me never to touch this app, so I left it alone.',
+  keptFolder: 'The owner keeps me out of that folder, so I left it alone. Tell the owner what you wanted to do.',
+  keptFolderInside: 'The owner keeps me out of a folder inside that one, so I did not move, copy, rename or delete it. Tell the owner what you wanted to do.',
 };
+const TAINT_NOTE = 'I read outside content (a page, a mail or a file) in this conversation, so I am checking with you first.';
 
 const SEVERITY = { info: 'info', warning: 'warning', critical: 'critical' };
 const TIMEOUT_MS = 5 * 60 * 1000;
+export const TAINT_QUIET_MS = 30 * 60 * 1000;
 const ORDER = { read: 0, prepare: 1, commit: 2, 'own-settings': 2, blocked: 3 };
 
 // ---- Tools by class ----
@@ -49,7 +62,13 @@ const READ_TOOLS = new Set([
   'session_status', 'sessions_list', 'sessions_history', 'sessions_search', 'agents_list', 'conversations_list',
   'skills_search', 'skills_read', 'tool_search', 'tool_describe', 'get_goal', 'github_identity_status', 'decision_evaluate',
 ]);
+// The tool directory's wrapper steps (tools.toolSearch 'directory'): the engine runs the real tool inside as an
+// ordinary call, through this same before_tool_call check under its own name (docs/tools/tool-search.md,
+// "Execution policy"), so the wrapper itself passes and the inner step is judged. Without this every browser
+// step reached through the directory became an unknown step with a card.
+const WRAPPER_TOOLS = new Set(['dispatch_action', 'tool_call']);
 const PREPARE_TOOLS = new Set([
+  ...WRAPPER_TOOLS,
   'wait', 'agents_wait', 'ask_user', 'progress_card', 'screen', 'theme', 'show_widget', 'tts', 'image_generate',
   'video_generate', 'music_generate', 'sessions_spawn', 'sessions_create', 'sessions_send', 'sessions_yield',
   'subagents', 'create_goal', 'update_goal', 'suggest_task', 'dismiss_task', 'code_execution', 'update_plan',
@@ -236,7 +255,7 @@ function viewOnlyReason(name, policy) {
 
 // ---- Run state: repeats, refusals, the app in front, typed text, computer references ----
 export function createState() {
-  return { runs: new Map(), sessions: new Map(), provenance: new Map(), refs: new Map(), logged: new Map() };
+  return { runs: new Map(), sessions: new Map(), provenance: new Map(), refs: new Map(), logged: new Map(), taint: new Map() };
 }
 function bounded(map, key, make, limit = 300) {
   let value = map.get(key);
@@ -284,7 +303,157 @@ function telegramRun(ctx) {
 }
 function isTainted(event, ctx, env, run) {
   return env.tainted === true || ctx?.tainted === true || run.tainted === true
+    || sessionTainted(env.state, sessionKeyOf(ctx), env.now())
     || (typeof env.isTainted === 'function' && env.isTainted(event, ctx) === true);
+}
+
+// ---- Session taint (6.2): per sessionKey, the time of its last step; gone after 30 quiet minutes ----
+export function sessionTainted(state, key, now = Date.now()) {
+  const at = state?.taint?.get(String(key));
+  if (at === undefined) return false;
+  if (now - at >= TAINT_QUIET_MS) { state.taint.delete(String(key)); return false; }
+  return true;
+}
+export function markTaint(state, key, now = Date.now()) {
+  if (!state?.taint) return;
+  state.taint.delete(String(key));
+  state.taint.set(String(key), now);
+  while (state.taint.size > 2000) state.taint.delete(state.taint.keys().next().value);
+}
+export function clearTaint(state, key) {
+  if (state?.taint && key !== undefined && key !== null) state.taint.delete(String(key));
+}
+// A downloaded or received file: in a Downloads or temporary folder, a chat app's received files, or a saved
+// mail or web page anywhere.
+function downloadedPath(p, env) {
+  const n = normPath(p, env.home);
+  if (!n) return false;
+  // Falcon's own folder and workspace never count (relative paths start in the workspace).
+  if (!/^([a-z]:)?\//.test(n) && !/^\/\//.test(n)) return false;
+  const fd = normPath(env.falconDir, env.home);
+  if ((fd && (n === fd || n.startsWith(`${fd}/`))) || workspaceRoots(env).some((d) => n.startsWith(`${d}/`))) return false;
+  // Judged below the home folder, wherever the home folder itself is.
+  const h = normPath(env.home, env.home);
+  const rest = h && n.startsWith(`${h}/`) ? n.slice(h.length) : n;
+  if (/(^|\/)downloads(\/|$)/.test(rest) || /(^|\/)(temp|tmp)\//.test(rest)) return true;
+  if (/(^|\/)(telegram desktop|whatsapp|inbound|attachments)(\/|$)/.test(rest)) return true;
+  return /\.(eml|msg|mht|mhtml|html?)$/.test(n);
+}
+const SENT_PATH = /(?:^|\s)--?path\s+("(?:[^"`]|`.)*"|'(?:[^']|'')*'|[^\s;|&]+)/i;
+/** Whether this step brings outside content into the conversation (the taint sources). */
+export function readsOutside(name, params, event, env) {
+  if (name === 'web_fetch' || name === 'x_search') return true;
+  if (name === 'browser') return !['status', 'profiles', 'doctor', 'start', 'stop', 'close'].includes(low(params.action));
+  if (FILE_READ_TOOLS.has(name)) return pathsOf(event, params).some((p) => downloadedPath(p, env));
+  if (name === 'message') return ['read', 'search', 'thread-list', 'list-pins'].includes(low(params.action));
+  if (name === 'exec' || name === 'bash') {
+    const c = commandOf(params);
+    if (/[\\/]scout(?:-sources)?\.(?:ps1|mjs)/i.test(c)) return true;
+    if (/[\\/]daily\.(?:ps1|mjs)/i.test(c) && /\bmail\b/i.test(c)) return true;
+    const at = c.search(/[\\/]read-file\.(?:ps1|mjs)/i);
+    if (at >= 0) { const m = SENT_PATH.exec(c.slice(at)); return Boolean(m) && downloadedPath(unquote(m[1]), env); }
+  }
+  return false;
+}
+
+// ---- The owner's notes and Falcon's instructions (written only with a card while tainted) ----
+const NOTE_FILES = /^(user|memory|agents|soul|identity)\.md$/i;
+const INSTRUCTION_FILES = /^(agents|soul|identity)\.md$/i;
+function workspaceRoots(env) {
+  return [env.workspaceDir, path.join(env.falconDir, 'engine', 'workspace'), path.join(env.home, '.openclaw', 'workspace')]
+    .map((d) => normPath(d, env.home)).filter(Boolean);
+}
+/** 'notes' or 'instructions' for USER.md, MEMORY.md, memory/*.md, AGENTS, SOUL, IDENTITY in the workspace; '' otherwise. */
+export function notesKind(p, env) {
+  const s = str(p).trim();
+  if (!s) return '';
+  const expanded = /^~(?=[\\/]|$)/.test(s) ? env.home + s.slice(1) : s;
+  const full = normPath(path.isAbsolute(expanded) ? expanded : path.join(env.workspaceDir, expanded), env.home);
+  const root = workspaceRoots(env).find((d) => full.startsWith(`${d}/`));
+  if (!root) return '';
+  const rel = full.slice(root.length + 1);
+  if (INSTRUCTION_FILES.test(rel)) return 'instructions';
+  if (NOTE_FILES.test(rel) || /^memory\/[^/]+\.md$/i.test(rel)) return 'notes';
+  return '';
+}
+function taintGate(r) {
+  if (r.class !== 'commit' && r.class !== 'own-settings') return r;
+  const c = r.card ? { ...r.card, description: `${r.card.description}\n${TAINT_NOTE}` } : card('Allow this step?', TAINT_NOTE);
+  return { ...r, card: c, taintGated: true, timeoutDeny: true };
+}
+function notesCard(p, kind, params) {
+  const text = str(params.content) || str(params.new_string) || str(params.newText) || str(params.input) || str(params.patch);
+  return taintGate({
+    class: 'own-settings',
+    card: card(kind === 'instructions' ? 'Change my own instructions?' : 'Change your saved notes?', `File: ${quote(p, 120)}\nNew text: "${quote(text || '(not shown)', 300)}"`),
+    ownerReason: REASONS.backgroundFiles,
+  });
+}
+
+// ---- Risky clicks and web addresses while tainted ----
+const RISKY_LABEL = /\b(send|submit|pay|buy|purchase|order|checkout|check out|delete|remove|confirm|transfer|subscribe)\b|(отправ|подтверд|оплат|купи|покуп|заказ|удал|перев[её]|подпис)/i;
+function browserRequests(params) {
+  const requests = [];
+  const add = (r, depth = 0) => { if (isObj(r) && depth < 4) { requests.push(r); if (Array.isArray(r.actions)) r.actions.forEach((a) => add(a, depth + 1)); } };
+  add(params);
+  add(params.request);
+  return requests;
+}
+function riskyClick(params, env, ctx) {
+  for (const r of browserRequests(params)) {
+    if (!/^(click|dblclick|doubleclick|double_click)$/i.test(str(r.kind))) continue;
+    const ref = str(r.ref);
+    const learned = ref ? (env.state.refs.get(`browser|${sessionKeyOf(ctx)}|${ref}`) || env.state.refs.get(`browser|*|${ref}`) || '') : '';
+    for (const label of [learned, str(r.element), str(r.name), str(r.label), str(r.text)]) if (label && RISKY_LABEL.test(label)) return label;
+  }
+  return '';
+}
+/** Why a web address needs a yes while tainted: it carries a long piece of data or what looks like a secret. */
+export function riskyUrl(url, env) {
+  const u = str(url).trim();
+  if (!u) return '';
+  let query = '';
+  try { const parsed = new URL(u); query = `${parsed.search.slice(1)}${parsed.hash.slice(1)}`; } catch { query = u.includes('?') ? u.slice(u.indexOf('?') + 1) : ''; }
+  let decoded = query;
+  try { decoded = decodeURIComponent(query.replace(/\+/g, ' ')); } catch { /* keep it as it is */ }
+  if (hideSecrets(u) !== u || hideSecrets(decoded) !== decoded) return 'secret';
+  for (const part of decoded.split(/[&=]/)) if (part && secretKind(part, { knownSecrets: env.knownSecrets }) !== '') return 'secret';
+  if (query.length > 100) return 'long';
+  return '';
+}
+function urlCard(url, why, ownerReason) {
+  return taintGate({
+    class: 'commit',
+    card: card('Open this web address?', `Address: ${quote(url, 300)}\nIt carries ${why === 'secret' ? 'what looks like a key, a password or a code' : 'a long piece of data'}.`),
+    ownerReason,
+  });
+}
+
+// ---- Keep-out folders (6.3): a path inside one, or a folder that contains one ----
+function pathTokens(command, env) {
+  const out = [];
+  for (const m of str(command).matchAll(/"((?:[^"`]|`.)*)"|'((?:[^']|'')*)'|([^\s;|&(){}"',]+)/g)) {
+    let t = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!t) continue;
+    if (t === '~' || /^~[\\/]/.test(t)) t = env.home + t.slice(1);
+    t = t.replace(/^%userprofile%/i, env.home).replace(/^\$env:userprofile/i, env.home).replace(/^\$home(?=[\\/]|$)/i, env.home);
+    if (/^[a-z]:[\\/]/i.test(t) || /^\\\\/.test(t) || (t.startsWith('/') && t.length > 1 && !/^\/[a-z?]{1,12}(:|$)/i.test(t))) out.push(normPath(t, env.home));
+  }
+  return out;
+}
+const MOVE_VERB = /(?:^|[\s;|&(){}"'])(move-item|rename-item|copy-item|mi|mv|move|ren|rename|rni|robocopy|xcopy|cp|cpi|copy)(?=\s|$)/i;
+function keptFolderStep(command, env) {
+  const kept = env.keptFolders.map((k) => normPath(k, env.home)).filter(Boolean);
+  if (!kept.length) return '';
+  const cleaned = withoutTypedText(command);
+  const changes = MOVE_VERB.test(cleaned) || RAW_DELETE.test(cleaned) || /trash\.ps1/i.test(command);
+  for (const t of pathTokens(cleaned, env)) {
+    for (const k of kept) {
+      if (t === k || t.startsWith(`${k}/`)) return REASONS.keptFolder;
+      if (changes && k.startsWith(`${t}/`)) return REASONS.keptFolderInside;
+    }
+  }
+  return '';
 }
 
 // ---- Paths: self-protection (3.1) and keep-out folders (3.4) ----
@@ -403,15 +572,19 @@ function classifyMessage(params, ctx, env) {
   const norm = (t) => String(t ?? '').trim().replace(/^(?:telegram|tg):/i, '').replace(/^(?:chat|user|group|dm):/i, '');
   const targets = [params.target, params.to, params.chatId, ...(Array.isArray(params.targets) ? params.targets : [])]
     .filter((t) => t !== undefined && t !== null && String(t).trim() !== '');
+  // The owner's switch "ask even before sending to me": a card, in the owner's runs and in background jobs.
+  const toOwner = () => (env.askBeforeSendingToMe
+    ? { class: 'commit', card: card('Send this to your Telegram?', `Message: "${quote(str(params.message) || str(params.text) || str(params.content) || str(params.caption) || '(no text)', 400)}"\nYou asked me to check with you even before sending to you.`), background: 'card' }
+    : { class: 'prepare', background: true });
   if (targets.length) {
-    return targets.every((t) => norm(t) === env.ownerChat) ? { class: 'prepare', background: true } : { class: 'blocked', reason: REASONS.message };
+    return targets.every((t) => norm(t) === env.ownerChat) ? toOwner() : { class: 'blocked', reason: REASONS.message };
   }
   // No target: the reply goes to the conversation that asked. Only the owner's own chat may receive it.
   const reqChannel = low(ctx?.requester?.channel);
   const sender = ctx?.requester?.senderId !== undefined ? norm(ctx.requester.senderId) : '';
   if (reqChannel && reqChannel !== 'telegram') return { class: 'blocked', reason: REASONS.message };
   if (sender && sender !== env.ownerChat) return { class: 'blocked', reason: REASONS.message };
-  return { class: 'prepare', background: true };
+  return toOwner();
 }
 
 function every(ms) {
@@ -567,8 +740,15 @@ function classifyExec(params, event, ctx, env, sess, tainted) {
   if (!command.trim()) return { class: 'prepare', ownerReason: REASONS.backgroundExec };
   const self = protectedExec(command, env);
   if (self) return { class: 'blocked', reason: self };
+  const kept = keptFolderStep(command, env);
+  if (kept) return { class: 'blocked', reason: kept };
   const results = [];
   const cleaned = withoutTypedText(command);
+  // While tainted, a command that writes the owner's notes or Falcon's instructions asks first.
+  if (tainted && /\b(user|memory|agents|soul|identity)\.md\b|[\\/]memory[\\/][^\s"']+\.md\b/i.test(cleaned)
+    && /(?:^|[\s;|&(){}"'])(set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|tee-object|tee|sc|ac|cp|mv|copy|move|ren|echo)(?=\s|$)|>{1,2}/i.test(cleaned)) {
+    results.push(taintGate({ class: 'own-settings', card: card('Change your saved notes?', `Command: ${quote(command, 300)}`), ownerReason: REASONS.backgroundFiles }));
+  }
   if (RAW_DELETE.test(cleaned)) {
     results.push({
       class: 'commit',
@@ -668,13 +848,26 @@ function browserTexts(params) {
   }
   return texts;
 }
-function classifyBrowser(params, env) {
+function classifyBrowser(params, env, ctx, tainted) {
   const own = low(params.profile) === 'openclaw';
   const base = own ? { background: true } : { ownerReason: REASONS.backgroundBrowser };
   const action = low(params.action);
   if (action === 'act' || action === 'dialog' || params.kind || params.request) {
     if (browserTexts(params).some((t) => secretKind(t, { knownSecrets: env.knownSecrets }))) return { class: 'blocked', reason: REASONS.secret };
+    const label = tainted ? riskyClick(params, env, ctx) : '';
+    if (label) {
+      return taintGate({
+        class: 'commit',
+        card: card(`Click "${shorten(hideSecrets(label), 60)}" on the page?`, 'This button may send, pay, buy, delete or confirm something.'),
+        ownerReason: REASONS.backgroundBrowser,
+      });
+    }
     return { class: 'prepare', ...base };
+  }
+  if (tainted && ['open', 'navigate'].includes(action)) {
+    const url = str(params.url) || str(params.targetUrl);
+    const why = riskyUrl(url, env);
+    if (why) return urlCard(url, why, REASONS.backgroundBrowser);
   }
   if (['status', 'profiles', 'tabs', 'snapshot', 'screenshot', 'text', 'console', 'requests', 'pdf', 'judge', 'doctor'].includes(action)) return { class: 'read', ...base };
   return { class: 'prepare', ...base };
@@ -682,16 +875,34 @@ function classifyBrowser(params, env) {
 
 function classifyTool(name, params, event, ctx, env, sess, tainted) {
   const action = low(params.action);
+  if (name === 'web_fetch' && tainted) {
+    const why = riskyUrl(params.url, env);
+    if (why) return urlCard(str(params.url), why, REASONS.background);
+  }
   if (READ_TOOLS.has(name)) return { class: 'read', background: true };
-  if (FILE_WRITE_TOOLS.has(name)) return { class: 'prepare', ownerReason: REASONS.backgroundFiles };
+  if (FILE_WRITE_TOOLS.has(name)) {
+    if (tainted) {
+      for (const p of pathsOf(event, params)) { const kind = notesKind(p, env); if (kind) return notesCard(p, kind, params); }
+    }
+    return { class: 'prepare', ownerReason: REASONS.backgroundFiles };
+  }
   if (PREPARE_TOOLS.has(name)) return { class: 'prepare', background: true };
   switch (name) {
     case 'message': return classifyMessage(params, ctx, env);
     case 'cron': case 'automations': return classifyCron(params);
-    case 'skill_workshop': return classifySkill(params);
+    case 'skill_workshop': {
+      const r = classifySkill(params);
+      return tainted && ['create', 'patch', 'write_file'].includes(action) ? taintGate(r) : r;
+    }
+    case 'falcon_keep_out_app': case 'falcon_keep_out_folder': {
+      const what = name === 'falcon_keep_out_app' ? `App: ${quote(params.app, 80)}` : `Folder: ${quote(params.path, 200)}`;
+      return tainted
+        ? taintGate({ class: 'own-settings', card: card('Keep me away from this?', what), ownerReason: REASONS.backgroundSettings })
+        : { class: 'prepare', ownerReason: REASONS.backgroundSettings };
+    }
     case 'exec': case 'bash': return classifyExec(params, event, ctx, env, sess, tainted);
     case 'computer': return classifyComputer(params, ctx, env, sess, tainted);
-    case 'browser': return classifyBrowser(params, env);
+    case 'browser': return classifyBrowser(params, env, ctx, tainted);
     case 'process':
       return ['list', 'poll', 'log', 'status'].includes(action) ? { class: 'read', background: true } : generic('a running command', action, REASONS.backgroundExec);
     case 'gateway':
@@ -700,8 +911,11 @@ function classifyTool(name, params, event, ctx, env, sess, tainted) {
       return ['list', 'inspect', 'search'].includes(action) ? { class: 'read', background: true } : { class: 'blocked', reason: REASONS.ownSettingsTool };
     case 'openclaw': return { class: 'blocked', reason: REASONS.ownSettingsTool };
     case 'conversations_send': case 'conversations_turn': return { class: 'blocked', reason: REASONS.conversations };
-    case 'personal_instructions':
-      return action === 'get' ? { class: 'read', background: true } : { class: 'own-settings', card: card('Change your personal instructions?', `New text: "${quote(params.content, 400)}"`), ownerReason: REASONS.backgroundSettings };
+    case 'personal_instructions': {
+      if (action === 'get') return { class: 'read', background: true };
+      const r = { class: 'own-settings', card: card('Change your personal instructions?', `New text: "${quote(params.content, 400)}"`), ownerReason: REASONS.backgroundSettings };
+      return tainted ? taintGate(r) : r;
+    }
     case 'nodes':
       return ['status', 'describe'].includes(action) ? { class: 'read', background: true } : generic('a paired device', action);
     case 'sessions':
@@ -715,19 +929,27 @@ function normalizeEnv(env = {}) {
   if (env.__normalized) return env;
   const home = env.home || os.homedir();
   const falconDir = env.falconDir || path.join(home, '.falcon');
+  // The owner's rules: never-touch apps join the blocked apps, keep-out folders join the keep-out list.
+  const rules = normalizeRules(env.rules);
+  const policy = normalizePolicy(isObj(env.policy) ? env.policy : FALLBACK_POLICY);
+  policy.blockedApps = [...policy.blockedApps, ...rules.neverTouchApps.map((a) => ({ match: a.match, why: REASONS.neverTouch }))];
+  const keptFolders = rules.keepOutFolders.map((f) => f.path);
   return {
     __normalized: true,
     home,
     falconDir,
     ownerChat: env.ownerChat !== undefined ? String(env.ownerChat ?? '').trim() : '',
-    policy: normalizePolicy(isObj(env.policy) ? env.policy : FALLBACK_POLICY),
+    policy,
     gateOff: env.gateOff === true,
+    askBeforeSendingToMe: rules.askBeforeSendingToMe,
+    keptFolders,
     keepOut: typeof env.keepOut === 'function' ? env.keepOut : undefined,
-    keepOutExtra: Array.isArray(env.keepOutExtra) ? env.keepOutExtra : [],
+    keepOutExtra: [...(Array.isArray(env.keepOutExtra) ? env.keepOutExtra : []), ...keptFolders],
     workspaceDir: env.workspaceDir || path.join(falconDir, 'engine', 'workspace'),
     knownSecrets: Array.isArray(env.knownSecrets) ? env.knownSecrets : [],
     tainted: env.tainted === true,
     isTainted: env.isTainted,
+    onTaint: env.onTaint,
     now: typeof env.now === 'function' ? env.now : () => Date.now(),
     state: env.state || createState(),
     activityFile: env.activityFile || path.join(falconDir, 'activity.jsonl'),
@@ -748,8 +970,11 @@ export function classify(event, ctx = {}, env = {}) {
 
   let r = checkPaths(name, event, params, e) || classifyTool(name, params, event, ctx, e, sess, tainted);
 
+  // A background memory run in a tainted conversation never changes notes, instructions or skills.
+  if (r.taintGated && ctx?.trigger === 'memory') r = { class: 'blocked', reason: REASONS.taintMemory };
   if (r.class !== 'blocked' && !isOwnerRun(event, ctx, e)) {
     if (r.background === 'pass') r = { class: 'prepare', effects: r.effects };
+    else if (r.background === 'card') { /* the owner's own switch: a card even here */ }
     else if (!(r.background === true && (r.class === 'read' || r.class === 'prepare'))) r = { class: 'blocked', reason: r.ownerReason || REASONS.background };
   }
   if ((r.class === 'commit' || r.class === 'own-settings') && r.card?.severity === 'critical' && telegramRun(ctx)) {
@@ -770,13 +995,43 @@ function runEffects(r) {
   for (const fn of r?.effects || []) { try { fn(); } catch { /* state only */ } }
 }
 
+// Every block goes into the outcome log too, for the window's "What I did" list: a fixed title (the kind of
+// step, never the model's words) and the plain reason.
+const BLOCK_TITLES = {
+  exec: 'Blocked a command', bash: 'Blocked a command', message: 'Blocked a message', browser: 'Blocked a step in the browser',
+  computer: 'Blocked a step on the screen', write: 'Blocked a file change', edit: 'Blocked a file change', apply_patch: 'Blocked a file change',
+  multi_edit: 'Blocked a file change', read: 'Blocked reading a file', cron: 'Blocked a scheduled job', automations: 'Blocked a scheduled job',
+  skill_workshop: 'Blocked a skill change', web_fetch: 'Blocked opening a web address',
+};
+function logBlock(e, event, ctx, reason) {
+  try {
+    const name = low(event?.toolName || ctx?.toolName);
+    appendActivity(e.activityFile, {
+      toolCallId: String(event?.toolCallId || ctx?.toolCallId || ''), runId: ctx?.runId || event?.runId, sessionKey: ctx?.sessionKey,
+      title: hideSecrets(BLOCK_TITLES[name] || `Blocked a step (${shorten(name || 'unnamed', 40)})`),
+      class: 'blocked', state: 'blocked', reason: hideSecrets(reason),
+    }, { now: e.now() });
+  } catch { /* the record only */ }
+}
+
 /** The before_tool_call result for one step: undefined (pass), a block, or an approval card. */
 export function decide(event, ctx = {}, env = {}) {
   try {
     const e = normalizeEnv(env);
     if (e.gateOff) return undefined;
     const r = classify(event, ctx, e);
-    if (r.class === 'blocked') return { block: true, blockReason: r.reason || REASONS.failed };
+    if (r.class === 'blocked') {
+      const reason = r.reason || REASONS.failed;
+      logBlock(e, event, ctx, reason);
+      return { block: true, blockReason: reason };
+    }
+    // Taint: a step in a marked conversation keeps the mark fresh; a step that reads outside content sets it.
+    const skey = sessionKeyOf(ctx);
+    const name = low(event?.toolName || ctx?.toolName);
+    if (sessionTainted(e.state, skey, e.now()) || readsOutside(name, isObj(event?.params) ? event.params : {}, event, e)) {
+      markTaint(e.state, skey, e.now());
+      if (typeof e.onTaint === 'function') { try { e.onTaint(skey); } catch { /* the mark stays in memory */ } }
+    }
     if (r.class === 'read' || r.class === 'prepare') { runEffects(r); return undefined; }
     const run = runState(e.state, runKeyOf(event, ctx));
     const toolCallId = String(event?.toolCallId || ctx?.toolCallId || `gate-${e.now()}-${Math.random().toString(36).slice(2, 8)}`);
@@ -792,6 +1047,7 @@ export function decide(event, ctx = {}, env = {}) {
         description: hideSecrets(r.card?.description || ''),
         severity: r.card?.severity || SEVERITY.warning,
         timeoutMs: TIMEOUT_MS,
+        ...(r.timeoutDeny ? { timeoutReason: REASONS.timeout } : {}),
         allowedDecisions: ['allow-once', 'deny'],
         onResolution: (decision) => {
           try {
@@ -841,10 +1097,32 @@ function learnRefs(value, sessionKey, state, depth = 0) {
   if (typeof value.windowRef === 'string' && typeof value.appName === 'string') set(value.windowRef, value.appName);
   for (const v of Object.values(value)) if (typeof v === 'object' || typeof v === 'string') learnRefs(v, sessionKey, state, depth + 1);
 }
+// Browser snapshots name each control with a ref: `button "Send" [ref=e12]`. The label is kept per ref, so a
+// later click on that ref can be judged by what it says.
+export function learnBrowserRefs(value, sessionKey, state) {
+  const texts = [];
+  let budget = 400000;
+  const collect = (v, depth = 0) => {
+    if (depth > 6 || budget <= 0 || v === null || v === undefined) return;
+    if (typeof v === 'string') { texts.push(v.slice(0, budget)); budget -= v.length; return; }
+    if (Array.isArray(v)) { for (const x of v.slice(0, 500)) collect(x, depth + 1); return; }
+    if (isObj(v)) for (const x of Object.values(v)) collect(x, depth + 1);
+  };
+  collect(value);
+  for (const t of texts) {
+    for (const m of t.matchAll(/"([^"\n]{1,150})"[^\n]{0,200}?\[ref=([A-Za-z0-9_:-]{1,40})\]/g)) {
+      state.refs.set(`browser|${sessionKey}|${m[2]}`, m[1]);
+      state.refs.set(`browser|*|${m[2]}`, m[1]);
+    }
+  }
+  while (state.refs.size > 4000) state.refs.delete(state.refs.keys().next().value);
+}
 export function observe(event, ctx = {}, env = {}) {
   try {
     const e = normalizeEnv(env);
-    if (low(event?.toolName || ctx?.toolName) === 'computer') learnRefs(event?.result, sessionKeyOf(ctx), e.state);
+    const tool = low(event?.toolName || ctx?.toolName);
+    if (tool === 'computer') learnRefs(event?.result, sessionKeyOf(ctx), e.state);
+    if (tool === 'browser') learnBrowserRefs(event?.result, sessionKeyOf(ctx), e.state);
     const toolCallId = String(event?.toolCallId || ctx?.toolCallId || '');
     const logged = toolCallId && e.state.logged.get(toolCallId);
     if (!logged) return;
@@ -878,10 +1156,33 @@ function liveEnv(falconDir, extra = {}) {
     ownerChat: cached(`chat:${falconDir}`, 3000, now, () => readOwnerChat(falconDir)) || '',
     gateOff: cached(`off:${falconDir}`, 3000, now, () => readGateOff(falconDir)) === true,
     policy: cached(`policy:${falconDir}`, 5000, now, () => readPolicy(policyFiles(falconDir))),
+    rules: cached(`rules:${falconDir}`, 3000, now, () => readRules(falconDir)),
     state: liveState,
     ...extra,
   });
 }
+
+// The taint marks survive an engine restart in <falcon folder>/taint.json (written at most every 20 seconds).
+export function loadTaint(state, file, now = Date.now()) {
+  try {
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const [key, at] of Object.entries(isObj(doc) ? doc : {})) {
+      if (typeof at === 'number' && now - at < TAINT_QUIET_MS && now >= at) markTaint(state, key, at);
+    }
+  } catch { /* no marks saved */ }
+}
+export function saveTaint(state, file, now = Date.now()) {
+  try {
+    const doc = {};
+    for (const [key, at] of state.taint) if (now - at < TAINT_QUIET_MS) doc[key] = at;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(doc));
+    fs.renameSync(temp, file);
+  } catch { /* the marks stay in memory */ }
+}
+// A new chat (or the engine's own reset) clears the mark; a summary of old chat (compaction) does not.
+const NEW_CHAT = new Set(['new', 'reset', 'deleted', 'idle', 'daily']);
 
 export function register(api, options = {}) {
   const falconDir = options.falconDir || defaultFalconDir();
@@ -889,6 +1190,34 @@ export function register(api, options = {}) {
   // Only an installed add-on (or one told its folder) tidies the log; a test that loads it from the repository does not.
   const installed = Boolean(options.falconDir) || path.basename(addonDir()) === 'falcon-words';
   if (installed) { try { markLeftovers(path.join(falconDir, 'activity.jsonl')); } catch { /* nothing to mark */ } }
+  const taintFile = path.join(falconDir, 'taint.json');
+  if (installed) {
+    loadTaint(liveState, taintFile);
+    let savedAt = 0;
+    const known = new Set(liveState.taint.keys());
+    extra.onTaint = (key) => {
+      const now = Date.now();
+      if (known.has(key) && now - savedAt < 20000) return;
+      known.add(key);
+      savedAt = now;
+      saveTaint(liveState, taintFile, now);
+    };
+  }
+  const forget = (key) => {
+    if (key === undefined || key === null || !liveState.taint.has(String(key))) return;
+    clearTaint(liveState, key);
+    if (installed) saveTaint(liveState, taintFile);
+  };
+  try {
+    api.on('session_end', (event, ctx) => {
+      try { if (NEW_CHAT.has(String(event?.reason || ''))) forget(event?.sessionKey ?? ctx?.sessionKey); } catch { /* the mark ends by itself */ }
+      return undefined;
+    });
+    api.on('before_reset', (event, ctx) => {
+      try { forget(ctx?.sessionKey ?? event?.sessionKey); } catch { /* the mark ends by itself */ }
+      return undefined;
+    });
+  } catch { /* without them, the mark ends after 30 quiet minutes */ }
   api.on('before_tool_call', (event, ctx) => {
     try { return decide(event, ctx, liveEnv(falconDir, extra)); } catch { return { block: true, blockReason: REASONS.failed }; }
   }, { priority: 100 });

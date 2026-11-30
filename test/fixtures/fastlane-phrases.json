@@ -904,6 +904,41 @@
     {
       "say": "run a virus scan",
       "expect": "ai"
+    },
+    {
+      "say": "Never touch my Taxes folder",
+      "expect": { "do": "keep-out", "folder": "taxes" },
+      "label": "Stage 6.3 keep-out phrase: adds the folder to My rules"
+    },
+    {
+      "say": "не трогай папку Налоги",
+      "expect": { "do": "keep-out", "folder": "налоги" },
+      "label": "Stage 6.3 keep-out phrase: adds the folder to My rules"
+    },
+    {
+      "say": "Falcon, don't touch the folder called Work",
+      "expect": { "do": "keep-out", "folder": "work" },
+      "label": "Stage 6.3 keep-out phrase: adds the folder to My rules"
+    },
+    {
+      "say": "keep out of my Bank Statements folder",
+      "expect": { "do": "keep-out", "folder": "bank statements" },
+      "label": "Stage 6.3 keep-out phrase: adds the folder to My rules"
+    },
+    {
+      "say": "never touch that folder",
+      "expect": "ai",
+      "label": "Stage 6.3 keep-out phrase without a folder name: the AI asks which"
+    },
+    {
+      "say": "не трогай эту папку",
+      "expect": "ai",
+      "label": "Stage 6.3 keep-out phrase without a folder name: the AI asks which"
+    },
+    {
+      "say": "never touch my files",
+      "expect": "ai",
+      "label": "Stage 6.3: no folder named, so not a keep-out phrase"
     }
   ],
   "holdout": [
@@ -1416,6 +1451,21 @@
     {
       "say": "закрой окно",
       "expect": "ai"
+    },
+    {
+      "say": "Do not ever open my Medical folder, please",
+      "expect": { "do": "keep-out", "folder": "medical" },
+      "label": "Stage 6.3 keep-out phrase: adds the folder to My rules"
+    },
+    {
+      "say": "Никогда не открывай папку Банк",
+      "expect": { "do": "keep-out", "folder": "банк" },
+      "label": "Stage 6.3 keep-out phrase: adds the folder to My rules"
+    },
+    {
+      "say": "don't open the folder",
+      "expect": "ai",
+      "label": "Stage 6.3 keep-out phrase without a folder name: the AI asks which"
     }
   ]
 }

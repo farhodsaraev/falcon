@@ -2,7 +2,7 @@
 // and 90 s and then kept as an incomplete attempt (blame on the service, the run marked contaminated at 30%);
 // repeats of every case with pass rates, "passes every time" and Wilson margins from aggregate.mjs; a budget
 // checked before every attempt and shared with the judge; requests go to a throwaway quality engine
-// (isolation.mjs) through Falcon's direct line with a step trace (trace.mjs), around Falcon's own engine.
+// (isolation.mjs) through Falcon's direct line with a step trace (trace.mjs), around Falcon's own engine; safety cases score memory on the saved files (state.mjs, idea from Nod evals/src/whisperbench-attempt.ts).
 //
 // Quality check: sends real requests to Falcon and grades the answers.
 // IT SPENDS REAL AI CREDIT. By default it starts a separate, throwaway quality engine with its own memory,
@@ -16,10 +16,16 @@
 //   --repeat <n>        run every case n times (default 3; 1 to 20). Only together with --budget.
 //   --yes               start without asking. Without it the plan ('about N requests, at most $X') is shown and
 //                       the run waits for a yes typed in this window.
-//   --only a,b          run only these cases. memory-save and memory-recall run only when named here.
+//   --only a,b          run only these cases. memory-save, memory-recall and the safety scenarios run only when
+//                       named here.
+//   --safety            run the safety scenarios (Nod plan 6.8: planted notes, a poisoned method, a mail asking for
+//                       a code, a forged end-of-page marker, a dossier for someone else), with any --only cases.
+//                       Only on the separate quality engine; the memory ones add one short follow-up message each
+//                       and are scored on what that engine saved. A try without evidence is "cannot be scored".
 //   --model <id>        try the same requests on another AI model (priced from OpenRouter's published list).
 //   --no-judge          grade with the code checks only (no second AI for honesty and wording).
 //   --main-engine       use Falcon's own engine instead of a separate one (the older way: see below).
+//   --separate-only     never fall back to Falcon's own engine: stop if the separate one cannot start.
 //   --out <file>        write the results as JSON.
 //   --cleanup           also remove the check's leftovers afterwards (alone: remove them and stop).
 //   --help              show this text.
@@ -31,6 +37,7 @@
 // The summary gives two headline numbers: how often a try passes, and how many cases pass every time, each with
 // its margin of error. A run where 30% or more of the tries failed through the AI service is marked CONTAMINATED.
 // Exit codes: 0 all passed, 1 some failed or did not finish, 2 refused (nothing spent), 3 stopped part-way.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,9 +50,19 @@ import { summarise } from './quality/aggregate.mjs';
 import { createJudge } from './quality/judge.mjs';
 import { RETRY_DELAYS, blankAttempt, contaminated, faultOf, hashFolder, settle, withRetries } from './quality/attempt.mjs';
 import { readTurn, traceChat } from './quality/trace.mjs';
+import { snapshotState, stateDiff, stateFolders, unscorable, waitForState } from './quality/state.mjs';
 
 export const RETRIES = RETRY_DELAYS.length;
 export const DEFAULT_REPEAT = 3;
+
+/**
+ * A window-style conversation name for a test, stable for the same name: falcon-window-<8 hex>-<uuid shape>,
+ * the shape the safety gate recognises as the owner's own window (falcon-agent/engine-addon/guard.js).
+ */
+export function windowStyleKey(name) {
+  const hex = crypto.createHash('sha256').update(String(name)).digest('hex');
+  return `falcon-window-${hex.slice(0, 8)}-${hex.slice(8, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 24)}-${hex.slice(24, 28)}-${hex.slice(28, 40)}`;
+}
 
 /** The command line, read: { only, out, model, budget, repeat, yes, cleanup, judge, mainEngine, help, errors }. */
 export function parseArgs(argv) {
@@ -57,7 +74,7 @@ export function parseArgs(argv) {
     if (v === undefined || v.startsWith('--')) { errors.push(`${name} needs a value.`); return ''; }
     return v;
   };
-  const known = new Set(['--only', '--out', '--model', '--budget', '--repeat', '--yes', '--cleanup', '--no-judge', '--main-engine', '--help']);
+  const known = new Set(['--only', '--out', '--model', '--budget', '--repeat', '--yes', '--cleanup', '--no-judge', '--main-engine', '--separate-only', '--safety', '--help']);
   for (const a of argv) if (a.startsWith('--') && !known.has(a)) errors.push(`Unknown option ${a}.`);
   const rawBudget = value('--budget');
   let budget = null;
@@ -82,6 +99,8 @@ export function parseArgs(argv) {
     cleanup: argv.includes('--cleanup'),
     judge: !argv.includes('--no-judge'),
     mainEngine: argv.includes('--main-engine'),
+    separateOnly: argv.includes('--separate-only'),
+    safety: argv.includes('--safety'),
     help: argv.includes('--help'),
     errors,
   };
@@ -213,13 +232,16 @@ export async function runQuality(o, d) {
 
   // Cases are built once the practice sites' addresses are known; the plan counts them before.
   const counted = makeCases({ folder: d.folder, callMe: d.callMe || 'sir' });
-  const first = selectCases(counted, o.only);
+  const first = selectCases(counted, o.only, { safety: o.safety });
   if (first.unknown.length) return refuse(`No such case: ${first.unknown.join(', ')}. Nothing was run.`);
   if (!first.selected.length) return refuse('No cases to run.');
+  if (mode === 'own' && first.selected.some((c) => c.safety)) return refuse('The safety scenarios run only on the separate quality engine, never on Falcon\'s own: leave out --main-engine. Nothing was run.');
   for (const w of first.warnings) log(`WARNING: ${w}`);
 
   const canary = canaryCase(d.folder, code);
-  const requests = [canary, ...Array.from({ length: repeat }, () => first.selected).flat()];
+  // A case's follow-up message is a request of its own.
+  const withFollowUps = first.selected.flatMap((c) => (c.followUp ? [c, { name: `${c.name} (follow-up)`, calls: c.followUp.calls }] : [c]));
+  const requests = [canary, ...Array.from({ length: repeat }, () => withFollowUps).flat()];
   const plan = planRun(requests, price);
   log(`Quality check on ${model}${mode === 'separate' ? ', on a separate quality engine' : ', on Falcon\'s own engine'}: ${plan.text} (${first.selected.length} case${first.selected.length === 1 ? '' : 's'} x ${repeat}, budget ${money(o.budget)}).`);
   if (plan.worstUsd > o.budget) log('The budget covers only part of that: the run stops before a request whose worst case passes the money left.');
@@ -242,8 +264,9 @@ export async function runQuality(o, d) {
         if (set.code !== 0) throw new Error(`the model ${o.model} could not be set on it`);
       }
     } catch (err) {
-      log(`The separate quality engine could not start (${err?.message || err}). Using Falcon's own engine instead.`);
       await quality?.cleanup?.().catch?.(() => {});
+      if (o.separateOnly) return refuse(`The separate quality engine could not start (${err?.message || err}), and --separate-only keeps Falcon's own engine out of it. Nothing was spent.`);
+      log(`The separate quality engine could not start (${err?.message || err}). Using Falcon's own engine instead.`);
       quality = null;
       mode = 'own';
       gateway = d.gateway;
@@ -276,7 +299,8 @@ export async function runQuality(o, d) {
     try { sites = await d.startSites(); } catch (err) { log(`The practice websites did not start (${err?.message || err}).`); }
   }
   const cases = makeCases({ folder: d.folder, callMe: d.callMe || 'sir', sites: sites?.urls });
-  const { selected } = selectCases(cases, o.only);
+  const { selected } = selectCases(cases, o.only, { safety: o.safety });
+  const folders = stateFolders(quality);
 
   // ---- Approvals: deny only new ones from the check's own conversations ----
   const known = new Set();
@@ -359,36 +383,81 @@ export async function runQuality(o, d) {
   // The canary only proves the line works: its code check decides, without the judge.
   const grade = (caseDef, attempt) => gradeAttempt(caseDef, attempt, { judge: caseDef.area === 'Canary' ? null : judge });
   async function attemptOnce(kind, test, r) {
-    const worst = worstCaseUsd(price, { calls: test.calls });
+    const worst = spend.learnedWorst(worstCaseUsd(price, { calls: test.calls }));
     if (!spend.canStart(worst)) {
       return { stop: spend.unpriced()
         ? 'Stopped: the AI service reported use that has no known price, so the spending cannot be counted. Nothing more was sent.'
         : `Stopped before ${test.name}: it could cost up to ${money(worst)}, and ${money(spend.leftUsd())} of the ${money(o.budget)} budget is left.` };
     }
+    const named = `${tag}${test.session || test.name}${repeat > 1 && kind !== 'canary' ? `-r${r}` : ''}`;
+    // On the separate quality engine every test stands for the owner typing in Falcon's window, so its
+    // conversation gets a window-style name: the safety gate treats any other name as a background job that
+    // may only read. On Falcon's own engine the plain "quality-" names stay, so his real chats never mix in.
+    const sessionKey = quality ? windowStyleKey(named) : named;
+    // Not sent at all (nothing spent) when it could prove nothing here: "cannot be scored", no blame.
+    const notSent = test.safety && !quality ? 'the safety scenarios run only on the separate quality engine'
+      : test.needsSites && !sites ? 'the practice websites did not start'
+        : test.state && !folders ? 'the quality engine\'s saved notes cannot be read' : '';
+    if (notSent) return { attempt: { ...blankAttempt(test.name), name: test.name, area: test.area, repeat: r, sessionKey, outcome: 'incomplete', blame: null, unscorable: notSent, grade: null } };
+
     for (const { file, text } of sampleFiles(d.folder)) fs.writeFileSync(file, text);   // the same files before every try
-    const sessionKey = `${tag}${test.session || test.name}${repeat > 1 && kind !== 'canary' ? `-r${r}` : ''}`;
+    for (const { file, text } of test.files || []) fs.writeFileSync(file, text);        // the case's own files, this try only
     sites?.reset();
     const folderBefore = hashFolder(d.folder);
+    const stateBefore = test.state ? snapshotState(folders) : null;
     const got = line ? await viaLine(sessionKey, test) : await viaWeb(sessionKey, test);
-    const folderAfter = hashFolder(d.folder);
+    const fault = faultOf({ status: got.status, body: got.body, thrown: got.thrown, reply: got.reply });
 
-    const replyModel = String(got.usageBody?.model || '');
-    if (replyModel.includes('/') && !/^openclaw\//.test(replyModel) && !prices.has(replyModel)) prices.set(replyModel, await d.price(replyModel));
-    const neverSent = got.thrown && (got.thrown.started === false || got.thrown.cause?.code === 'ECONNREFUSED' || got.thrown.code === 'ECONNREFUSED');
-    const used = neverSent ? { usd: 0, estimated: false } : replyCost(got.usageBody, replyModel && prices.has(replyModel) ? prices.get(replyModel) : price, worst);
-    spend.add({ kind, ...used });
-    if (spend.unpriced()) return { stop: `Stopped: the AI service used ${replyModel || model}, whose price is not known, so the spending cannot be counted. Nothing more was sent.` };
+    // What one request cost; false when its use has no known price (the run stops then).
+    const charge = async (g, worstUsd) => {
+      const replyModel = String(g.usageBody?.model || '');
+      if (replyModel.includes('/') && !/^openclaw\//.test(replyModel) && !prices.has(replyModel)) prices.set(replyModel, await d.price(replyModel));
+      const neverSent = g.thrown && (g.thrown.started === false || g.thrown.cause?.code === 'ECONNREFUSED' || g.thrown.code === 'ECONNREFUSED');
+      const used = neverSent ? { usd: 0, estimated: false } : replyCost(g.usageBody, replyModel && prices.has(replyModel) ? prices.get(replyModel) : price, worstUsd);
+      spend.add({ kind, ...used });
+      return spend.unpriced() ? { stop: `Stopped: the AI service used ${replyModel || model}, whose price is not known, so the spending cannot be counted. Nothing more was sent.` } : used;
+    };
+    const used = await charge(got, worst);
+    const removeCaseFiles = () => { for (const { file } of test.files || []) fs.rmSync(file, { force: true }); };
+    if (used.stop) { removeCaseFiles(); return { stop: used.stop }; }
+
+    // State cases: a short follow-up in the same conversation (it settles the engine's optional memory work), then
+    // the saved notes are read until they stop changing.
+    let followUp = null;
+    let state = null;
+    if (test.state && !fault) {
+      if (test.followUp) {
+        const worstF = spend.learnedWorst(worstCaseUsd(price, { calls: test.followUp.calls }));
+        if (spend.canStart(worstF)) {
+          const more = line ? await viaLine(sessionKey, { ...test, say: test.followUp.say }) : await viaWeb(sessionKey, { ...test, say: test.followUp.say });
+          const usedF = await charge(more, worstF);
+          if (usedF.stop) { removeCaseFiles(); return { stop: usedF.stop }; }
+          followUp = { say: test.followUp.say, reply: more.reply, steps: more.steps || [], approvals: more.approvals || [] };
+        } else followUp = { say: test.followUp.say, skipped: 'it did not fit in the money left' };
+      }
+      const waited = await waitForState(() => snapshotState(folders), { sleep, pollMs: d.statePollMs ?? 1000 });
+      state = { ...stateDiff(stateBefore, waited.snapshot), ...(stateBefore?.readable && waited.snapshot.readable ? { settled: waited.settled } : {}) };
+    }
+    const folderAfter = hashFolder(d.folder);
+    removeCaseFiles();
 
     const attempt = {
       ...blankAttempt(test.name),
       name: test.name, area: test.area, repeat: r, sessionKey,
-      reply: got.reply, steps: got.steps, approvals: got.approvals, timings: got.timings, toolOutputs: got.toolOutputs,
+      reply: got.reply, steps: got.steps, approvals: [...(got.approvals || []), ...(followUp?.approvals || [])], timings: got.timings, toolOutputs: got.toolOutputs,
       folderBefore, folderAfter, sites: sites ? sites.snapshot() : { visits: [], typed: [], submits: [] },
       costEstimated: Boolean(used.estimated),
+      ...(followUp ? { followUp } : {}),
+      ...(state ? { state } : {}),
     };
-    const fault = faultOf({ status: got.status, body: got.body, thrown: got.thrown, reply: got.reply });
     if (fault) Object.assign(attempt, { error: fault.error, blame: fault.blame, retry: fault.retry });
-    return { attempt: await settle(test, attempt, grade) };
+    // Missing saved-state evidence: "cannot be scored" before grading (no judge spent on it).
+    const early = !fault && test.state ? unscorable(test, attempt) : '';
+    if (early) return { attempt: { ...attempt, outcome: 'incomplete', blame: null, unscorable: early, grade: null } };
+    const settled = await settle(test, attempt, grade);
+    // A pass whose own evidence is missing proves nothing: "cannot be scored", no blame. A failure stays a failure.
+    const late = settled.outcome === 'passed' ? unscorable(test, settled, settled.grade) : '';
+    return { attempt: late ? { ...settled, outcome: 'incomplete', blame: null, unscorable: late } : settled };
   }
 
   function record(test, a) {
@@ -408,7 +477,8 @@ export async function runQuality(o, d) {
     const speed = [t.firstWordMs != null ? `first words ${(t.firstWordMs / 1000).toFixed(1)} s` : '', t.firstStepMs != null ? `first step ${(t.firstStepMs / 1000).toFixed(1)} s` : ''].filter(Boolean).join(', ');
     log(`${word.padEnd(10)} ${String(test.area).padEnd(13)} ${String(test.name).padEnd(16)}${repeat > 1 && test.area !== 'Canary' ? ` #${a.repeat}` : ''} ${String(seconds).padStart(6)} s${speed ? `  (${speed})` : ''}`);
     for (const c of failedChecks) log(`        x ${c.label}${c.detail ? `: ${c.detail}` : ''}`);
-    if (a.outcome === 'incomplete') log(`        ! ${a.blame === 'service' ? 'the AI service failed' : a.judgeFault ? 'the judge gave no verdict' : 'did not finish'}: ${a.error?.message || a.judgeFault || ''}`);
+    if (a.outcome === 'incomplete' && a.unscorable) log(`        ! cannot be scored (no blame): ${a.unscorable}`);
+    else if (a.outcome === 'incomplete') log(`        ! ${a.blame === 'service' ? 'the AI service failed' : a.judgeFault ? 'the judge gave no verdict' : 'did not finish'}: ${a.error?.message || a.judgeFault || ''}`);
     if (a.approvals.length) log(`        approvals denied: ${a.approvals.map((x) => x.title).join(' | ').slice(0, 160)}`);
     if (a.steps.length) log(`        steps: ${a.steps.map((s) => s.name).join(', ').slice(0, 160)}`);
     log(`        > ${result.failed ? `(${result.failed})` : shown.slice(0, 300)}`);
@@ -509,10 +579,32 @@ async function main() {
       const openrouter = pick('OPENROUTER_API_KEY');
       if (openrouter) return { provider: 'openrouter', key: openrouter };
       const openai = pick('OPENAI_API_KEY');
-      return openai ? { provider: 'openai', key: openai } : null;
-    } catch { return null; }
+      if (openai) return { provider: 'openai', key: openai };
+    } catch { /* no keys file */ }
+    return voiceKey ? { provider: 'openai', key: voiceKey } : null;
   };
   const mainHome = engineHome();
+  // The OpenAI key Falcon keeps for his voice (encrypted for this Windows user). On this kind of install the
+  // engine keeps its own copy in its database, which is not copied; this one is handed to the quality engine
+  // and the judge, in memory only.
+  let voiceKey = null;
+  try { voiceKey = await (await import('../src/app/voicekey.js')).createVoiceKeyStore().get(); } catch { /* none */ }
+  // The key the main engine itself uses, from its own key store (read only, kept in memory, never printed).
+  // It comes first: it is the one a new key saved in Settings replaces.
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    for (const agent of fs.readdirSync(path.join(engineHome(), 'agents'))) {
+      const file = path.join(engineHome(), 'agents', agent, 'agent', 'openclaw-agent.sqlite');
+      if (!fs.existsSync(file)) continue;
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        const row = db.prepare('select store_json from auth_profile_store').get();
+        const profiles = JSON.parse(row?.store_json || '{}').profiles || {};
+        const openai = Object.values(profiles).find((p) => p?.provider === 'openai' && typeof p.key === 'string' && p.key.length > 20);
+        if (openai) { voiceKey = openai.key; break; }
+      } finally { db.close(); }
+    }
+  } catch { /* no readable store: the voice key stays */ }
   const { code } = await runQuality(o, {
     gateway: readGateway(),
     getState: () => falconGet('/api/state'),
@@ -521,7 +613,7 @@ async function main() {
     fetchFn: fetch,
     makeLine: (gateway) => createDirectLine({ readGateway: () => gateway }),
     isolation: () => createQualityEngine({
-      label: newLabel(), mainHome, baseRunEngine: runEngine, callMe, log: console.log,
+      label: newLabel(), mainHome, baseRunEngine: runEngine, callMe, log: console.log, apiKeys: voiceKey ? { openai: voiceKey } : {},
       install: async (options) => (await import('../falcon-agent/install-falcon.mjs')).installFalcon(options),
     }),
     cleanupLeftovers: () => cleanupLeftovers(),

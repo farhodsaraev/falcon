@@ -4,5 +4,9 @@
   "description": "Keeps outgoing messages in Falcon's own words.",
   "categories": ["other"],
   "activation": { "onStartup": true },
+  "contracts": {
+    "agentToolResultMiddleware": ["openclaw", "codex"],
+    "tools": ["falcon_keep_out_app", "falcon_keep_out_folder"]
+  },
   "configSchema": { "type": "object", "additionalProperties": false }
 }

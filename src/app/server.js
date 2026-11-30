@@ -302,6 +302,123 @@ export function writeEnvKey(file, name, value) {
   try { fs.chmodSync(file, 0o600); } catch { /* Windows */ }
 }
 
+// ---- My rules (Nod plan 6.3): <falcon folder>/rules.json, read live by the gate ----
+// { askBeforeSendingToMe, neverTouchApps: [{ match, added }], keepOutFolders: [{ path, added }], standing, version }.
+// `version`: a free-text save names the version it started from and fails if it moved meanwhile. The window
+// moves it only when the free text changes; the add-on's keep-out tools move it when they add an entry. The
+// lists only grow by one entry or lose one, so they need no such check.
+export const RULE_LIMITS = { folders: 100, apps: 100, standing: 4000 };
+const emptyRules = () => ({ askBeforeSendingToMe: false, neverTouchApps: [], keepOutFolders: [], standing: '', version: 0 });
+const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const absolutePath = (p) => (process.platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]+\\[^\\]+/.test(p) : path.isAbsolute(p));
+
+/** The owner's rules as saved, with every field present and checked (a broken file reads as no rules). */
+export function readRules(file) {
+  const doc = emptyRules();
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return doc; }
+  if (!raw || typeof raw !== 'object') return doc;
+  doc.askBeforeSendingToMe = raw.askBeforeSendingToMe === true;
+  const when = (v) => (typeof v === 'string' && v ? v.slice(0, 40) : new Date(0).toISOString());
+  if (Array.isArray(raw.neverTouchApps)) {
+    for (const a of raw.neverTouchApps) {
+      const match = String(a?.match || '').toLowerCase().trim().slice(0, 100);
+      if (match && !doc.neverTouchApps.some((x) => x.match === match)) doc.neverTouchApps.push({ match, added: when(a.added) });
+    }
+  }
+  if (Array.isArray(raw.keepOutFolders)) {
+    for (const f of raw.keepOutFolders) {
+      const p = String(f?.path || '').trim();
+      if (p && absolutePath(p) && !doc.keepOutFolders.some((x) => samePath(x.path, p))) doc.keepOutFolders.push({ path: p, added: when(f.added) });
+    }
+  }
+  doc.neverTouchApps = doc.neverTouchApps.slice(0, RULE_LIMITS.apps);
+  doc.keepOutFolders = doc.keepOutFolders.slice(0, RULE_LIMITS.folders);
+  doc.standing = typeof raw.standing === 'string' ? raw.standing.slice(0, RULE_LIMITS.standing) : '';
+  doc.version = Number.isInteger(raw.version) && raw.version >= 0 ? raw.version : 0;
+  return doc;
+}
+
+/** Saves the rules whole: a temporary file, then a rename, so the gate never reads half a file. */
+export function writeRules(file, doc) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(doc, null, 2));
+  try { fs.renameSync(temp, file); } catch {
+    // Windows can refuse a rename onto a file another program holds open for a moment.
+    fs.writeFileSync(file, JSON.stringify(doc, null, 2));
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+/**
+ * One change to the rules: { askBeforeSendingToMe }, { addFolder }, { removeFolder }, { addApp }, { removeApp },
+ * or { standing, version }. Returns { ok, rules, added?, already? } or { ok: false, error, rules }.
+ */
+export function changeRules(file, change = {}, { now = new Date() } = {}) {
+  const rules = readRules(file);
+  const fail = (error, extra = {}) => ({ ok: false, error, rules, ...extra });
+  const added = now.toISOString();
+  let result = {};
+  if (typeof change.askBeforeSendingToMe === 'boolean') {
+    rules.askBeforeSendingToMe = change.askBeforeSendingToMe;
+  } else if (typeof change.addFolder === 'string') {
+    const p = change.addFolder.trim().replace(/^"(.*)"$/, '$1');
+    if (!p || !absolutePath(p) || p.length > 400) return fail('Please type the full path of the folder, for example C:\\Users\\You\\Documents\\Taxes.');
+    const full = path.resolve(p);
+    if (rules.keepOutFolders.some((x) => samePath(x.path, full))) return { ok: true, rules, already: true, added: full };
+    if (rules.keepOutFolders.length >= RULE_LIMITS.folders) return fail(`The list holds at most ${RULE_LIMITS.folders} folders. Remove one first.`);
+    rules.keepOutFolders.push({ path: full, added });
+    result = { added: full };
+  } else if (typeof change.removeFolder === 'string') {
+    const before = rules.keepOutFolders.length;
+    rules.keepOutFolders = rules.keepOutFolders.filter((x) => x.path !== change.removeFolder);
+    if (rules.keepOutFolders.length === before) return { ok: true, rules };
+  } else if (typeof change.addApp === 'string') {
+    const match = change.addApp.toLowerCase().trim();
+    if (!match || match.length > 100) return fail('Please type the app\'s name, for example "banking".');
+    if (rules.neverTouchApps.some((x) => x.match === match)) return { ok: true, rules, already: true };
+    if (rules.neverTouchApps.length >= RULE_LIMITS.apps) return fail(`The list holds at most ${RULE_LIMITS.apps} apps. Remove one first.`);
+    rules.neverTouchApps.push({ match, added });
+  } else if (typeof change.removeApp === 'string') {
+    const before = rules.neverTouchApps.length;
+    rules.neverTouchApps = rules.neverTouchApps.filter((x) => x.match !== change.removeApp);
+    if (rules.neverTouchApps.length === before) return { ok: true, rules };
+  } else if (typeof change.standing === 'string') {
+    if (change.standing.length > RULE_LIMITS.standing) return fail(`Please keep it under ${RULE_LIMITS.standing} characters.`);
+    if (change.version !== rules.version) return fail('Your rules were changed somewhere else meanwhile, so I did not save. Press Save again to keep the text in the box.', { conflict: true });
+    if (change.standing === rules.standing) return { ok: true, rules };
+    rules.standing = change.standing;
+    rules.version += 1;
+    result = { standingChanged: true };
+  } else return fail('Nothing to change.');
+  writeRules(file, rules);
+  return { ok: true, rules, ...result };
+}
+
+/**
+ * A plain title and reason for one line of the gate's outcome log (activity.jsonl), for "What I did".
+ * Reasons in Falcon's own words; the gate's longer ones are matched by their meaning.
+ */
+export function activityReason(line = {}) {
+  const why = String(line.reason || line.blockReason || '');
+  if (line.class === 'blocked' || line.state === 'blocked') {
+    if (/background job|background|only when the owner asks|scheduled jobs and skills/i.test(why)) return 'Blocked: a background job';
+    if (/telegram is not linked|owner's own telegram|message tool/i.test(why)) return 'Blocked: messages go only to your own Telegram';
+    if (/too risky to approve from telegram/i.test(why)) return 'Blocked: too risky to approve from Telegram';
+    if (/own engine|falcon's window|engine settings/i.test(why)) return 'Blocked: Falcon\'s own settings';
+    if (/do not type this/i.test(why)) return 'Blocked: a password, card number or key';
+    if (/declined this/i.test(why)) return 'Blocked: you said no to it before';
+    if (/already ran once/i.test(why)) return 'Blocked: it was already done once';
+    if (/kept out|keep-out|keep out/i.test(why)) return 'Blocked: a folder or app you keep out';
+    return 'Blocked by the safety check';
+  }
+  return {
+    running: 'Started; how it ended is not known yet', done: 'Done', failed: 'Not done: it failed', declined: 'You said no',
+    'not-run': 'Not run', 'may-have-run': 'May have run; please check', unknown: 'How it ended is not known',
+  }[line.state] || 'Noted';
+}
+
 /**
  * A last safety net for what Falcon says in his window. His rules tell him to speak of "my settings" and
  * never to name what he runs on; a smaller model sometimes slips, so the name is put into his own words here.
@@ -973,11 +1090,55 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     } catch { return []; } finally { await handle?.close().catch(() => {}); }
   }
 
+  // ---- "What I did" (Nod plan 6.4): the gate's outcome log plus what happened in this window ----
+  // The window's own events (approvals answered here, keys saved, Telegram connected, rule changes) go to
+  // window-events.jsonl beside the gate's log: never a key or a password, only what was done. Both stay
+  // on this PC, and the owner can clear them.
+  const rulesFile = () => path.join(falconDir(), 'rules.json');
+  const eventsFile = () => path.join(falconDir(), 'window-events.jsonl');
+  function logEvent({ title, reason, toolCallId = '' }) {
+    if (api.preview) return;
+    try {
+      const line = JSON.stringify({ at: new Date().toISOString(), title: shortText(title, 200), reason: shortText(reason, 200), ...(toolCallId ? { toolCallId } : {}) });
+      fs.mkdirSync(falconDir(), { recursive: true });
+      fs.appendFileSync(eventsFile(), `${line}\n`);
+      const lines = fs.readFileSync(eventsFile(), 'utf8').split('\n').filter(Boolean);
+      if (lines.length > 600) fs.writeFileSync(eventsFile(), `${lines.slice(-500).join('\n')}\n`);
+    } catch { /* the list only */ }
+  }
+  function readEvents() {
+    try {
+      return fs.readFileSync(eventsFile(), 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } })
+        .filter((e) => e && typeof e === 'object').map((e) => ({ ...e, at: Date.parse(e.at) || 0 }));
+    } catch { return []; }
+  }
+  async function activityList(now = new Date()) {
+    const events = readEvents();
+    // An approval answered here and its step in the gate's log are one line: "You approved it; done".
+    const answered = new Map(events.filter((e) => e.toolCallId).map((e) => [e.toolCallId, e]));
+    const items = [];
+    for (const line of await readActivity(1024 * 1024)) {
+      const own = line.toolCallId && answered.get(line.toolCallId);
+      let reason = activityReason(line);
+      if (own) { answered.delete(line.toolCallId); if (!/^(?:You said no|Started)/.test(reason)) reason = `${own.reason}; ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`; else reason = own.reason; }
+      items.push({ at: line.at, title: shortText(line.title || 'A step', 200), reason: shortText(reason, 200) });
+    }
+    for (const e of events) if (!e.toolCallId || answered.has(e.toolCallId)) items.push({ at: e.at, title: shortText(e.title, 200), reason: shortText(e.reason, 200) });
+    items.sort((a, b) => b.at - a.at);
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const weekAgo = midnight - 6 * 86400000;
+    const view = (i) => ({ at: new Date(i.at).toISOString(), title: i.title, reason: i.reason });
+    return {
+      today: items.filter((i) => i.at >= midnight).slice(0, 200).map(view),
+      week: items.filter((i) => i.at >= weekAgo && i.at < midnight).slice(0, 200).map(view),
+    };
+  }
+
   // Approval cards answered lately: how each ended, and what its step did afterwards, for the window
   // (and for a window that reconnects). Kept for 30 minutes.
   const CARD_KEEP_MS = 30 * 60000;
   const settledCards = new Map();   // id -> { sessionKey, title, toolCallId, at, outcome, step, label }
-  const cardNews = (id, card) => ({ id, ...(card.outcome ? { outcome: card.outcome } : {}), ...(card.step ? { step: card.step } : {}) });
+  const cardNews = (id, card) => ({ id, ...(card.outcome ? { outcome: card.outcome } : {}), ...(card.step ? { step: card.step } : {}), ...(card.reason ? { reason: card.reason } : {}) });
   let activityTimer = null;
   let activityBusy = false;
   function watchActivity() {
@@ -1037,7 +1198,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   // `outcome`: 'allowed', 'denied', 'expired' or 'gone' (settled elsewhere, how is not known), when known.
   // An outcome learnt after the card closed (the owner's own answer arriving after the engine's news) is
   // sent as well.
-  function dropApproval(id, outcome = '') {
+  function dropApproval(id, outcome = '', reason = '') {
     const entry = pendingApprovals.get(id);
     if (!entry) {
       const card = settledCards.get(id);
@@ -1051,8 +1212,9 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     clearTimeout(entry.timer);
     pendingApprovals.delete(id);
     const card = { sessionKey: entry.view.sessionKey, title: entry.view.title, toolCallId: entry.toolCallId, created: entry.created, at: Date.now(),
-      outcome, step: '', label: entry.view.title || entry.view.summary };
+      outcome, step: '', label: entry.view.title || entry.view.summary, ...(reason ? { reason } : {}) };
     settledCards.set(id, card);
+    if (outcome === 'expired') logEvent({ title: card.label, reason: 'Expired: no answer in time' });
     if (outcome === 'allowed') { markActing(requestFor(card.sessionKey), card.label); watchActivity(); }
     broadcast('approval-done', cardNews(id, card));
   }
@@ -1060,6 +1222,30 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
   const keepOnlyApprovals = (ids) => { for (const id of [...pendingApprovals.keys()]) if (!ids.has(id)) dropApproval(id, 'gone'); };
   api.directLine?.onApprovals?.({ requested: addApproval, resolved: (id, how) => dropApproval(id, approvalOutcome(how || {}) || 'gone'), synced: keepOnlyApprovals });
   const approvalsPushed = () => Boolean(api.directLine?.approvalsLive?.());
+  // Gives the engine one answer: over the direct line when it is open, else by its command line.
+  async function answerEngine(id, raw, kind, decision) {
+    if ((raw !== id || !id.startsWith('id64_')) && api.directLine?.resolveApproval && api.directLine.connected?.()) {
+      try { await api.directLine.resolveApproval({ id: raw, kind, decision }); return true; } catch (error) { logFailure('approval_direct_line', error, { kind }); /* the command line below */ }
+    }
+    return (await api.runEngine(['approvals', 'resolve', id, decision, '--json'], { timeoutMs: 30000 })).code === 0;
+  }
+  // Nod plan 6.9: a new message in the same conversation while its card still waits means the owner moved
+  // on, so that card is declined. The engine's answer carries no reason (its approval answer has no field
+  // for one), so the reason reaches the AI as a note before the new message, and the card says it too.
+  async function movedOn(sessionKey) {
+    const open = [...pendingApprovals.entries()].filter(([, entry]) => sameSession(entry.view.sessionKey, sessionKey));
+    for (const [id, entry] of open) {
+      const label = entry.view.title || entry.view.summary;
+      let ok = false;
+      try { ok = await answerEngine(id, id, entry.view.kind, 'deny'); } catch { /* left to expire by itself */ }
+      journalNote('approval', { kind: entry.view.kind, decision: 'deny', ok, why: 'moved_on' });
+      if (!ok) continue;
+      logEvent({ title: label, reason: 'Not allowed: you moved on to a new message', toolCallId: entry.toolCallId });
+      dropApproval(id, 'denied', 'moved-on');
+      fastNotes.push(`your request for permission ("${shortText(label, 120)}") was declined because the owner moved on: he sent a new message instead of answering it. Do not do that step; if it still matters, ask him again in words`);
+      if (fastNotes.length > 12) fastNotes.shift();
+    }
+  }
   // While a window is open the line stays open, so approvals from Telegram and scheduled jobs reach it too.
   let approvalLine = null;
   function keepApprovalLine() {
@@ -1377,11 +1563,18 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
     let failedBecause = () => '';
     const speaksRussian = /[а-яё]/i.test(text);
     let request = null;          // this request while it runs: its words, the site it read, whether it acted
+    // A card of this conversation still waiting: the owner moved on, so it is declined (Nod plan 6.9).
+    if (pendingApprovals.size) await movedOn(windowSession(conversation)).catch(() => {});
     // The fast lane: a few very common requests are done at once, without the AI.
     try {
       chatsInFlight++;
       if (!api.preview) rememberLanguage(text);   // the scheduled briefing writes in the language he last used
-      const quick = await api.fastLane(text, { packDir: PACK_DIR, callMe: callMeNow(), memory: fastMemory, open: (file) => api.openPath(file) });
+      const quick = await api.fastLane(text, { packDir: PACK_DIR, callMe: callMeNow(), memory: fastMemory, open: (file) => api.openPath(file),
+        keepOut: api.preview ? null : { home: api.homeDir ? api.homeDir() : os.homedir(), add: (folder) => {
+          const r = changeRules(rulesFile(), { addFolder: folder });
+          if (r.ok && !r.already) logEvent({ title: `Keep-out folder added: ${r.added}`, reason: 'You asked me to never touch it' });
+          return r;
+        } } });
       if (quick) {
         send('delta', { text: quick.reply });
         // A found file gets Open and Show buttons in the window; only files offered this way can be opened by it.
@@ -2164,6 +2357,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         if (set.code === 0) thinking = chosen.label;
       }
       journalNote('settings', { changed: 'ai_key', provider, ...keyFact(provider, true), model: thinking ? 'set' : 'kept' });
+      logEvent({ title: `${PROVIDERS[provider].name} key saved`, reason: 'You saved it in Settings' });
       return { ok: true, provider: PROVIDERS[provider].name, thinking };
     },
 
@@ -2200,6 +2394,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       const set = await api.runEngine(['config', 'set', 'tools.web.search.provider', 'gemini'], { timeoutMs: 60000 });
       if (set.code !== 0) return { ok: false, error: 'The key was saved, but Falcon could not switch to Google search.' };
       await api.runEngine(['gateway', 'restart'], { timeoutMs: 120000 });
+      logEvent({ title: 'Google search key saved', reason: 'You saved it in Settings' });
       return { ok: true };
     },
 
@@ -2569,6 +2764,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
       // The running engine is meant to pick the token up by itself. On some Windows PCs that live reload is
       // refused ("operation not permitted"), so the token sat saved but unused and the bot never answered.
       // If Telegram is not live yet, restart the engine so it starts with the token.
+      logEvent({ title: 'Telegram bot connected', reason: 'You connected it in Settings' });
       const live = async () => {
         const { code, out } = await api.runEngine(['channels', 'status', '--probe'], { timeoutMs: 90000 });
         // e.g. "- Telegram default: enabled, configured, running, … works"
@@ -2606,6 +2802,7 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         const chat = mine && /"(?:id|senderId|chatId|from|peerId|userId)"\s*:\s*"?(-?\d{5,})/.exec(JSON.stringify(mine))?.[1];
         if (chat) saveTelegramChat(chat);
       } catch { /* the chat is learned from his first message instead */ }
+      logEvent({ title: 'Telegram chat paired', reason: 'You typed its code in Settings' });
       return { ok: true };
     },
     'POST /api/chrome/test': async () => {
@@ -2623,17 +2820,16 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         const decoded = (() => { try { return Buffer.from(id.slice(5), 'base64url').toString('utf8'); } catch { return ''; } })();
         if (/^(?:plugin:)?[\w-]{8,128}$/.test(decoded)) raw = decoded;
       }
-      const kind = pendingApprovals.get(raw)?.view.kind || pendingApprovals.get(id)?.view.kind || (raw.startsWith('plugin:') ? 'plugin' : 'exec');
-      let ok = false;
-      if (raw !== id || !id.startsWith('id64_')) {
-        if (api.directLine?.resolveApproval && api.directLine.connected?.()) {
-          try { await api.directLine.resolveApproval({ id: raw, kind, decision: body.decision }); ok = true; } catch (error) { logFailure('approval_direct_line', error, { kind }); /* the command line below */ }
-        }
-      }
-      if (!ok) ok = (await api.runEngine(['approvals', 'resolve', id, body.decision, '--json'], { timeoutMs: 30000 })).code === 0;
+      const entry = pendingApprovals.get(raw) || pendingApprovals.get(id);
+      const kind = entry?.view.kind || (raw.startsWith('plugin:') ? 'plugin' : 'exec');
+      const ok = await answerEngine(id, raw, kind, body.decision);
       journalNote('approval', { kind, decision: body.decision, ok });
       // Answered (by this window, or first by someone else): gone from every open window.
-      if (ok) { const outcome = body.decision === 'deny' ? 'denied' : 'allowed'; dropApproval(raw, outcome); if (id !== raw) dropApproval(id, outcome); }
+      if (ok) {
+        const outcome = body.decision === 'deny' ? 'denied' : 'allowed';
+        if (entry) logEvent({ title: entry.view.title || entry.view.summary, reason: outcome === 'denied' ? 'You said no' : 'You approved it', toolCallId: entry.toolCallId });
+        dropApproval(raw, outcome); if (id !== raw) dropApproval(id, outcome);
+      }
       return { ok };
     },
     // The gate's kill switch (Settings > About > Safety checks): only this window, with its key, can set it.
@@ -2649,8 +2845,38 @@ export async function startServer({ port = 0, engine = {}, onIdle = () => {}, id
         fs.writeFileSync(`${file}.tmp`, JSON.stringify({ off: body.off, at: new Date().toISOString(), by: 'window' }));
         fs.renameSync(`${file}.tmp`, file);
         journalNote('settings', { changed: 'safety_checks', on: !body.off });
+        logEvent({ title: body.off ? 'Safety checks turned off' : 'Safety checks turned on', reason: 'You changed it in Settings' });
         return { ok: true, off: body.off };
       } catch { return { ok: false }; }
+    },
+    // ---- My rules (Nod plan 6.3): one change per call, the whole rules back ----
+    'GET /api/rules': async () => readRules(rulesFile()),
+    'POST /api/rules': async (body) => {
+      const change = {};
+      for (const name of ['askBeforeSendingToMe', 'addFolder', 'removeFolder', 'addApp', 'removeApp', 'standing', 'version']) if (name in body) change[name] = body[name];
+      let r;
+      try { r = changeRules(rulesFile(), change); } catch { return { ok: false, error: 'Your rules could not be saved. Please try again.', rules: readRules(rulesFile()) }; }
+      if (!r.ok) return r;
+      const say = (title) => logEvent({ title, reason: 'You changed it in My rules' });
+      if ('askBeforeSendingToMe' in change) say(change.askBeforeSendingToMe ? 'Ask before sending even to me: on' : 'Ask before sending even to me: off');
+      else if (r.added && !r.already) say(`Keep-out folder added: ${r.added}`);
+      else if ('removeFolder' in change) say(`Keep-out folder removed: ${change.removeFolder}`);
+      else if ('addApp' in change && !r.already) say(`Never-touch app added: ${String(change.addApp).toLowerCase().trim()}`);
+      else if ('removeApp' in change) say(`Never-touch app removed: ${change.removeApp}`);
+      else if (r.standingChanged) {
+        say('Standing instructions saved');
+        // The free text goes into the workspace rules the AI reads (as a prompt rule, not enforced in code).
+        try { await api.installFalcon({ runEngine: api.runEngine, skipSettings: true }); } catch (error) { logFailure('standing_rules', error); return { ok: true, rules: r.rules, note: 'Saved. I will start using it after my next restart.' }; }
+      }
+      return { ok: true, rules: r.rules };
+    },
+    // ---- What I did (Nod plan 6.4): today and this week, and a Clear button ----
+    'GET /api/activity': async () => activityList(),
+    'POST /api/activity/clear': async () => {
+      try {
+        for (const file of [path.join(falconDir(), 'activity.jsonl'), eventsFile()]) if (fs.existsSync(file)) fs.writeFileSync(file, '');
+        return { ok: true };
+      } catch { return { ok: false, error: 'The list could not be cleared. Please try again.' }; }
     },
   };
 

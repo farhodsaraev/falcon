@@ -193,6 +193,9 @@
       <button class="tab" role="tab" aria-selected="false" data-tab="connections">Connections</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="briefing">Briefing</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="learned">Learned</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="rules">My rules</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="activity">What I did</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="safety">Safety</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="about">About</button>
     </div>
 
@@ -333,6 +336,52 @@
         <p id="removed-title" class="panel-text" hidden><b>Removed</b></p>
         <ul id="removed-list" class="learned" aria-label="Things Falcon learned and you removed"></ul>
         <p id="learned-message" class="message" role="status"></p>
+      </div>
+    </div>
+
+    <div class="tab-body" data-tab="rules" hidden>
+      <div class="panel rules">
+        <p class="panel-title">My rules</p>
+        <p class="panel-text">What I must ask about or never touch. The switch and the two lists are checked in code before every step. You can also say “Never touch my Taxes folder”.</p>
+        <label class="check"><input id="rules-ask" type="checkbox"><span>Ask me even before sending something to my own Telegram chat</span></label>
+        <p class="panel-text"><b>Folders I never touch</b></p>
+        <ul id="rules-folders" class="rule-list" aria-label="Folders Falcon never touches"></ul>
+        <p id="rules-folders-empty" class="panel-text">None yet.</p>
+        <div class="row tight"><input id="rules-folder-path" type="text" placeholder="Full path, for example C:\Users\You\Documents\Taxes" aria-label="Full path of a folder to keep out"><button id="rules-folder-add" class="ghost">Add</button></div>
+        <p class="panel-text"><b>Apps I never touch</b></p>
+        <ul id="rules-apps" class="rule-list" aria-label="Apps Falcon never touches"></ul>
+        <p id="rules-apps-empty" class="panel-text">None yet.</p>
+        <div class="row tight"><input id="rules-app" type="text" placeholder="App name, for example banking" aria-label="Name of an app to keep out"><button id="rules-app-add" class="ghost">Add</button></div>
+        <p class="panel-text"><b>Standing instructions</b> (a request to the AI, not enforced in code)</p>
+        <textarea id="rules-standing" rows="4" maxlength="4000" aria-label="Standing instructions" placeholder="For example: Always write to my accountant in Russian."></textarea>
+        <div class="row tight"><button id="rules-standing-save" class="primary">Save</button></div>
+        <p id="rules-message" class="message" role="status"></p>
+      </div>
+    </div>
+
+    <div class="tab-body" data-tab="activity" hidden>
+      <div class="panel activity">
+        <p class="panel-title">What I did</p>
+        <p class="panel-text">Steps that needed care, and what you answered. This list stays on this computer.</p>
+        <p class="panel-text"><b>Today</b></p>
+        <ul id="activity-today" class="act-list" aria-label="What Falcon did today"></ul>
+        <p id="activity-today-empty" class="panel-text">Nothing yet.</p>
+        <p class="panel-text"><b>This week</b></p>
+        <ul id="activity-week" class="act-list" aria-label="What Falcon did this week"></ul>
+        <p id="activity-week-empty" class="panel-text">Nothing yet.</p>
+        <div class="row tight"><button id="activity-clear" class="ghost">Clear the list</button></div>
+        <p id="activity-message" class="message" role="status"></p>
+      </div>
+    </div>
+
+    <div class="tab-body" data-tab="safety" hidden>
+      <div class="panel">
+        <p class="panel-title">Safety</p>
+        <ul id="safety-lines" class="safety-lines" aria-label="How Falcon keeps you safe"></ul>
+        <div class="row tight">
+          <button id="safety-rules" class="ghost">My rules</button>
+          <button id="safety-activity" class="ghost">What I did</button>
+        </div>
       </div>
     </div>
 

@@ -190,6 +190,8 @@ export function createJudge({ provider = 'openrouter', key, model, agentModel, f
       const status = Number(response?.status ?? 200);
       if (response?.ok === false || reply?.error) {
         last = `the AI service answered ${status}${reply?.error?.message ? `: ${reply.error.message}` : ''}`;
+        // Some models take only their default temperature: try once more without setting it.
+        if (status === 400 && 'temperature' in body && /temperature/i.test(String(reply?.error?.message || reply?.error?.param || ''))) { delete body.temperature; continue; }
         if (transient(status) || /overloaded|rate.?limit|unavailable|timeout/i.test(String(reply?.error?.type || reply?.error?.code || ''))) { faults += 1; wait = DELAYS[faults] ?? 0; continue; }
         break;
       }

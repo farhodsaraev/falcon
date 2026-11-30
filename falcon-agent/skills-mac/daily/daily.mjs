@@ -6,6 +6,16 @@
 // Prints one line of JSON.
 import { execFileSync } from 'node:child_process';
 
+// Event titles, mail senders and subjects, and reminder names can come from other people: they are printed
+// inside the data markers (untrusted.mjs, beside this skill's folder or in the engine add-on).
+async function loadUntrusted() {
+  for (const where of ['./untrusted.mjs', '../untrusted.mjs', '../../../falcon-words/untrusted.js']) {
+    try { return await import(new URL(where, import.meta.url)); } catch { /* try the next place */ }
+  }
+  return null;
+}
+const OUTSIDE = { calendar: 'events', mail: 'newest', reminders: 'dueTodayOrOverdue' };
+
 function args() {
   const out = {};
   const argv = process.argv.slice(2);
@@ -93,7 +103,11 @@ function reminders() {
 
 try {
   const { what = 'calendar', day = 'today', max = '8' } = args();
+  const marks = await loadUntrusted();
+  if (!marks) throw new Error("Falcon's check for outside text is missing, so nothing was read.");
   const result = what === 'mail' ? mail(Number(max) || 8) : what === 'reminders' ? reminders() : calendar(day);
+  const field = OUTSIDE[what] || 'events';
+  if (Array.isArray(result[field])) result[field] = marks.untrustedBlock(`the Mac's ${what === 'mail' ? 'Mail' : what === 'reminders' ? 'Reminders' : 'Calendar'}`, JSON.stringify(result[field]));
   console.log(JSON.stringify({ ok: true, what, ...result }));
 } catch (err) {
   const text = String(err.stderr || err.message || err).trim().split('\n').pop().replace(/^.*execution error: /, '');

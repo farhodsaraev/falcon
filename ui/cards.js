@@ -62,6 +62,9 @@ export function cardElement(record, entry = null) {
     el.append(h('details', { className: 'card-details' }, h('summary', {}, russian ? 'Показать точную команду' : 'Show the exact command'), h('p', { className: 'card-text' }, record.summary)));
   }
   if (record.state === 'uncertain') el.append(h('p', { className: 'ac-uncertain', role: 'note' }, uncertainNote(russian)));
+  // Closed honestly (safety plan item 6.9): an expired card can no longer be answered; a new message declined it.
+  if (record.state === 'expired') el.append(h('p', { className: 'ac-closed' }, russian ? 'Время вышло. Здесь на это уже нельзя ответить.' : 'Expired. This can no longer be answered here.'));
+  if (record.state === 'declined' && record.movedOn) el.append(h('p', { className: 'ac-closed' }, russian ? 'Вы написали новое сообщение, поэтому я этого не сделал.' : 'You sent a new message instead, so I did not do it.'));
   if (pending) {
     const message = h('p', { className: 'card-message', role: 'alert' });
     const deny = h('button', { type: 'button', className: 'ghost ac-deny', onclick: () => answer(record.id, 'deny') }, russian ? 'Не разрешать' : 'Don\'t allow');
@@ -136,8 +139,10 @@ export function removeApproval(done) {
   const entry = live.get(id);
   // The outcome first, then what the step did (one message can carry both).
   const settle = (from) => { let next = done.outcome || !done.step ? nextCardState(from, { outcome: done.outcome || '' }) : from; if (done.step) next = nextCardState(next, { step: done.step }); return next; };
+  const movedOn = done.reason === 'moved-on';
   if (entry) {
     entry.record.state = settle(entry.record.state);
+    if (movedOn && entry.record.state === 'declined') entry.record.movedOn = true;
     const wasPending = entry.el?.contains(document.activeElement);
     if (entry.record.state !== 'pending') entry.busy = false;
     redraw(entry);
@@ -151,7 +156,7 @@ export function removeApproval(done) {
   if (!saved) return;
   const next = settle(saved.state);
   if (next === saved.state) return;
-  const record = chats.cardUpdate(id, { state: next });
+  const record = chats.cardUpdate(id, { state: next, ...(movedOn && next === 'declined' ? { movedOn: true } : {}) });
   const el = findCard(id);
   if (el && record) el.replaceWith(cardElement(record, null));
 }

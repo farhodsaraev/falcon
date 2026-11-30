@@ -54,7 +54,9 @@ Falcon files with adapted code. Each file starts with a line in this form:
     falcon-agent/engine-addon/guard.js
     falcon-agent/engine-addon/keepout.js
     falcon-agent/engine-addon/redact.js
+    falcon-agent/engine-addon/untrusted.js
     falcon-agent/skills-common/keepout.mjs
+    falcon-agent/skills-common/untrusted.mjs
     falcon-agent/skills-windows/apps/apps.ps1
     falcon-agent/skills-windows/files/keepout.psm1
     falcon-agent/skills-windows/files/trash.ps1
@@ -66,7 +68,9 @@ Falcon files with adapted code. Each file starts with a line in this form:
     scripts/quality/cases.mjs
     scripts/quality/checks.mjs
     scripts/quality/judge.mjs
+    scripts/quality/sites.mjs
     scripts/quality/spend.mjs
+    scripts/quality/state.mjs
     scripts/release.mjs
     src/app/failures.js
     src/app/journal.js
@@ -79,6 +83,7 @@ Falcon files with adapted code. Each file starts with a line in this form:
     src/app/watchdog.mjs
     test/keepout.test.js
     test/quality-grading.test.js
+    test/quality-safety.test.js
     ui/bridge.js
     ui/chats.js
     ui/errors.js

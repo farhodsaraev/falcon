@@ -10,6 +10,9 @@ import { refreshLearned } from './learned.js';
 import { panelKey, showChatgpt } from './setup.js';
 import { refreshVoice, showVoiceSetting } from './voiceui.js';
 import { speed } from './talk.js';
+import { refreshRules } from './rules.js';
+import { refreshActivity } from './activity.js';
+import { showSafety } from './safety.js';
 
 // What the Settings screen shows when it opens. The engine-backed reads are cached by the server and
 // pushed to the window when they change, so opening Settings starts no slow check of its own.
@@ -38,8 +41,13 @@ export function showTab(name) {
   }
   for (const body of document.querySelectorAll('.tab-body')) body.hidden = body.dataset.tab !== name;
   if (name === 'learned') refreshLearned();
+  if (name === 'rules') refreshRules();
+  if (name === 'activity') refreshActivity();
 }
 for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => showTab(tab.dataset.tab));
+showSafety($('safety-lines'));
+$('safety-rules').addEventListener('click', () => showTab('rules'));
+$('safety-activity').addEventListener('click', () => showTab('activity'));
 
 // ---- Settings > AI key: which AI does what (everyday work, voice, coding) ----
 export async function refreshAiJobs() {

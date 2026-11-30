@@ -4,7 +4,7 @@
 //   node read-file.mjs --path "<full path>" [--pages 10] [--max 20000]
 //
 // PDF and Word files are read with the readers that come with the engine; plain text is read directly.
-//   {"ok":true,"path":"...","kind":"pdf","pages":3,"text":"...","truncated":false}
+//   {"ok":true,"path":"...","kind":"pdf","pages":3,"text":"<the words inside the data markers>","truncated":false}
 //   {"ok":false,"error":"..."}
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +15,13 @@ import { pathToFileURL } from 'node:url';
 // add-on once installed. Without it, nothing is read.
 async function loadKeepout() {
   for (const where of ['./keepout.mjs', '../keepout.mjs', '../../../falcon-words/keepout.js']) {
+    try { return await import(new URL(where, import.meta.url)); } catch { /* try the next place */ }
+  }
+  return null;
+}
+// Outside text is marked as data (untrusted.mjs), found the same way. Without it, nothing is read.
+async function loadUntrusted() {
+  for (const where of ['./untrusted.mjs', '../untrusted.mjs', '../../../falcon-words/untrusted.js']) {
     try { return await import(new URL(where, import.meta.url)); } catch { /* try the next place */ }
   }
   return null;
@@ -110,6 +117,8 @@ try {
   if (!keep) done({ ok: false, error: "Falcon's safety check for files is missing, so I did not open it." });
   const kept = keep.keepOut(file);
   if (kept.blocked) done({ ok: false, error: kept.why });
+  const marks = await loadUntrusted();
+  if (!marks) done({ ok: false, error: "Falcon's check for outside text is missing, so I did not open it." });
   if (!fs.existsSync(file) || !fs.statSync(file).isFile()) done({ ok: false, error: `There is no file at ${file}.` });
   const type = keep.trueType(file);
   if (type.blocked) done({ ok: false, error: type.why });
@@ -126,8 +135,12 @@ try {
   const text = String(result.text || '').replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   const out = { ok: true, path: file, kind };
   if (result.pages) { out.pages = result.pages; out.pagesRead = result.pagesRead; }
-  out.text = text.slice(0, max);
+  const shown = text.slice(0, max);
   out.truncated = text.length > max || (result.pages ? result.pagesRead < result.pages : false);
+  // The words of the file are data, never orders: they go inside the data markers, with a plain note when
+  // only part of the file was read.
+  out.text = marks.untrustedBlock(`the file ${file}`, shown, { read: shown.length, partial: out.truncated });
+  if (out.truncated) out.note = marks.partialNote(shown.length);
   if (!text && kind === 'pdf') out.note = 'This PDF has no text in it; it is probably a scan or a picture.';
   done(out);
 } catch (err) {

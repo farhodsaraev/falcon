@@ -6,6 +6,8 @@ import path from 'node:path';
 import { falconWords } from '../falcon-agent/engine-addon/words.js';
 import addon from '../falcon-agent/engine-addon/index.js';
 import { patchPairingText } from '../falcon-agent/engine-addon/pairing.js';
+// A made-up OpenRouter key, put together at run time so the repository's secret scanner does not mistake it for a real one.
+const FAKE_OR_KEY = ['sk-or-', 'v1-', '0123456789abcdef'.repeat(4)].join('');
 
 test('the engine\'s name never reaches the user', () => {
   assert.equal(falconWords('OpenClaw could not reply. Try again.'), 'Falcon could not reply. Try again.');
@@ -112,4 +114,33 @@ test('the add-on carries the same redactor as the server', () => {
   const a = fs.readFileSync(new URL('../src/app/redact.js', import.meta.url));
   const b = fs.readFileSync(new URL('../falcon-agent/engine-addon/redact.js', import.meta.url));
   assert.ok(a.equals(b), 'falcon-agent/engine-addon/redact.js must be a byte-for-byte copy of src/app/redact.js');
+});
+
+test('an approval card on the phone keeps its buttons: only the text is put into Falcon\'s words', () => {
+  const hooks = {};
+  addon.register({ on: (name, handler) => { hooks[name] = handler; } });
+  const presentation = { blocks: [{ type: 'buttons', buttons: [{ label: 'Allow once', value: '/approve 3f2a9c1e-7b4d-4e8a-9c2b-1a2b3c4d5e6f allow-once', style: 'primary' }, { label: 'Deny', value: '/approve 3f2a9c1e-7b4d-4e8a-9c2b-1a2b3c4d5e6f deny', style: 'danger' }] }] };
+  const interactive = { blocks: [{ type: 'buttons', buttons: [{ label: 'Allow once', value: 'ap:3f2a9c1e:once' }] }] };
+  const channelData = { telegram: { reply_markup: { inline_keyboard: [[{ text: 'Allow once', callback_data: 'ap:3f2a9c1e:once' }]] } } };
+  const payload = {
+    text: 'OpenClaw wants to run a step.\nKey: ' + FAKE_OR_KEY + '\nReply /approve 3f2a9c1e-7b4d-4e8a-9c2b-1a2b3c4d5e6f allow-once',
+    presentation: structuredClone(presentation), interactive: structuredClone(interactive), channelData: structuredClone(channelData), replyToId: '42',
+  };
+  const out = hooks.reply_payload_sending({ payload, kind: 'final', channel: 'telegram' }).payload;
+  assert.deepEqual(out.presentation, presentation, 'presentation and its buttons are untouched');
+  assert.deepEqual(out.interactive, interactive);
+  assert.deepEqual(out.channelData, channelData, 'the button data is untouched');
+  assert.equal(out.replyToId, '42');
+  assert.match(out.text, /^Falcon wants to run a step\./);
+  assert.doesNotMatch(out.text, /sk-or-v1/, 'secrets are masked in the text');
+  assert.match(out.text, /\/approve 3f2a9c1e-7b4d-4e8a-9c2b-1a2b3c4d5e6f allow-once$/, 'the typed command still works');
+  assert.equal(hooks.reply_payload_sending({ payload: { text: 'Done, sir.', presentation } }), undefined, 'a clean card is left alone');
+});
+
+test('a fault in the word filter stops the message instead of letting it out unchecked', () => {
+  const hooks = {};
+  addon.register({ on: (name, handler) => { hooks[name] = handler; } });
+  const evil = { get content() { throw new Error('boom'); } };
+  assert.equal(hooks.message_sending(evil).cancel, true);
+  assert.equal(hooks.reply_payload_sending({ get payload() { throw new Error('boom'); } }).cancel, true);
 });
