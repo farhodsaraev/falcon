@@ -6,7 +6,7 @@ import { cardRecord, CARD_STATES } from './lib/card.js';
 import { showTab, showMind } from './settings.js';
 import { setupKey, panelKey } from './setup.js';
 import { voiceNote } from './voiceui.js';
-import { stepAdd, stepFinish, stepsDone } from './steps.js';
+import { stepAdd, stepFinish, stepsDone, setWide } from './steps.js';
 import { showActions } from './media.js';
 import { archiveExchange, speed } from './talk.js';
 
@@ -103,4 +103,19 @@ export function applyPreviews(query) {
     line.textContent = 'The answer was cut off, sir. What I had so far is above.';
     $('reply').append(line);
   }
+  // A request that failed outright: the error line in place of an answer.
+  if (preview === 'error') {
+    $('examples').hidden = true;
+    $('said').textContent = 'Book me a table for tonight.';
+    $('reply').textContent = 'Falcon could not be reached. Please try again.';
+    $('reply').classList.add('bad');
+  }
+  // A long answer in Russian, for wrapping and scrolling.
+  if (preview === 'russian') {
+    $('examples').hidden = true;
+    $('said').textContent = 'Расскажи подробно, что нового в мире сегодня.';
+    $('reply').textContent = Array.from({ length: 12 }, (_, i) => `${i + 1}. Главная новость этого утра — новый бюджет, который правительство представило вчера вечером; эксперты считают, что он затронет налоги, пенсии и цены на электроэнергию уже в следующем году.`).join('\n\n');
+  }
+  // Show more: the wide view, without resizing a real window.
+  if (preview === 'wide') setWide(true, false);
 }

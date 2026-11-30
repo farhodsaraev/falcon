@@ -275,8 +275,11 @@ test('a picture of the screen he was asked to show appears in the window, a fres
     ended({ runId: 'chatcmpl_2', text: `Here.\n\nMEDIA:${elsewhere}`, media: [] });
     assert.equal(await nextMedia(800), null, 'a file anywhere else is never shown');
     // A new picture of the screen overwrites the same file: the window shows the new one, not the first again.
-    await new Promise((resolve) => setTimeout(resolve, 1100));
+    // (A copy is told apart by when the picture was taken: the new one is dated 2 seconds later, instead of
+    // waiting for a clock that may count in whole seconds.)
+    const firstTaken = fs.statSync(shot).mtimeMs;
     fs.writeFileSync(shot, 'second picture of the screen');
+    fs.utimesSync(shot, new Date(firstTaken + 2000), new Date(firstTaken + 2000));
     ended({ runId: 'chatcmpl_3', text: `Here it is again.\n\nMEDIA:${shot}`, media: [] });
     const second = await nextMedia();
     assert.equal(fs.readFileSync(second.items[0].path, 'utf8'), 'second picture of the screen');

@@ -17,10 +17,16 @@ function slideNumber(word) {
   return ORDINALS[w] || 0;
 }
 
-// Words after "open" that are not apps: those go to the AI, which knows about files, sites and mail.
-const NOT_AN_APP = /\b(it|that|this|them|these|file|files|folder|document|presentation|deck|slide|slides|site|website|page|link|tab|mail|email|inbox|message|invoice|report|youtube|gmail|google|facebook|instagram|twitter|linkedin|news|weather|video|photo|picture|его|её|это|файл|папку|документ|сайт|страницу|почту|письмо|ссылку)\b/;
-// A "find" that needs thinking (dates, people, the web) rather than a file name.
-const NOT_A_FILE_NAME = /\b(month|week|year|yesterday|today|tomorrow|about|who|where|how|what|when|why|email|mail|message|web|online|google|internet|flight|hotel|restaurant|price|from|sent|received|everything|out|вчера|сегодня|месяц|недел|письмо|почт|кто|где|как|что|интернет)\b/;
+// Whole words in English or Russian: \b does not see Cyrillic letters as letters, so these use lookarounds.
+const words = (list, { prefix = false } = {}) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${list})${prefix ? '' : '(?![\\p{L}\\p{N}])'}`, 'u');
+// Words after "open" that are not apps: those go to the AI, which knows about files, sites, mail and the house.
+const NOT_AN_APP = words('it|that|this|them|these|files?|folders?|documents?|presentations?|decks?|slides?|sites?|website|pages?|links?|tabs?|mail|email|inbox|messages?|invoices?|reports?|youtube|you tube|gmail|google|facebook|instagram|twitter|linkedin|news|weather|videos?|photos?|pictures?|downloads?|songs?|english|russian|language|lights?|wi-?fi|bluetooth|door|windows update|update|virus|scan|administrator|admin|smoking|'
+  + 'его|её|это|файлы?|папк[уи]|документы?|сайт|страниц[уы]|почту|письм[оа]|ссылк[уи]|загрузки|ютуб|песн[юи]|свет|вай ?фай|блютуз|интернет|дверь|обновлени[ея]|английский|русский|язык');
+// A "find" that needs thinking (dates, people, places, the web, things in the house) rather than a file name.
+const NOT_A_FILE_NAME = words('month|week|year|yesterday|today|tomorrow|about|who|where|how|what|when|why|email|mail|message|web|online|google|internet|flights?|hotels?|restaurants?|prices?|from|sent|received|everything|out|phone|keys?|wallet|job|jobs|work|car|cheap|'
+  + 'вчера|сегодня|месяц|недел|письм|почт|кто|где|как|что|интернет|телефон|ключи|кошел[её]к|работ|машин|ты|вы|я|находится|дешев', { prefix: false });
+// "where is" / "где" is about a file only when the words say so; otherwise it is a question for the AI.
+const FILE_WORDS = words('files?|documents?|reports?|invoices?|presentations?|decks?|photos?|pictures?|spreadsheets?|pdf|docx?|xlsx?|pptx?|файл|документ|отч[её]т|сч[её]т|презентаци|фото|таблиц', { prefix: true });
 
 /** What the user wants, if it is one of the fast-lane requests; otherwise null. */
 export function matchFast(input) {
@@ -70,14 +76,18 @@ export function matchFast(input) {
   if (/^(?:what(?:'s| is) the date(?: today)?|what(?:'s| is) today'?s date|what day is it(?: today)?|what(?:'s| is) the day today|какое сегодня число|какой сегодня день)$/.test(t)) return { do: 'date' };
 
   // ---- Apps ----
-  if ((m = /^(?:open|launch|start|run|bring up|switch to|открой|запусти|включи) (?:the |my |up )?([\p{L}\p{N}][\p{L}\p{N} +&-]{0,30})(?: app| application| приложение)?$/u.exec(t))
+  // The name is matched lazily, so a trailing "app" or "application" is not taken as part of it.
+  if ((m = /^(?:open|launch|start|run|bring up|switch to|открой|запусти|включи) (?:the |my |up )?([\p{L}\p{N}][\p{L}\p{N} +&-]{0,30}?)(?: app| application| приложение)?$/u.exec(t))
     && m[1].split(' ').length <= 3 && !NOT_AN_APP.test(m[1])) return { do: 'app-open', name: m[1].trim() };
-  if ((m = /^(?:close|quit|exit|закрой) (?:the |my )?([\p{L}\p{N}][\p{L}\p{N} +&-]{0,30})(?: app| application| приложение)?$/u.exec(t))
-    && m[1].split(' ').length <= 3 && !NOT_AN_APP.test(m[1]) && !/^(?:all|everything|window|falcon|все|всё|окно)$/.test(m[1])) return { do: 'app-close', name: m[1].trim() };
+  if ((m = /^(?:close|quit|exit|закрой) (?:the |my )?([\p{L}\p{N}][\p{L}\p{N} +&-]{0,30}?)(?: app| application| приложение)?$/u.exec(t))
+    && m[1].split(' ').length <= 3 && !NOT_AN_APP.test(m[1])
+    && !/^(?:all|all (?:windows|apps|programs)|everything|windows?|falcon|все|всё|все окна|все программы|окна|окно)$/u.test(m[1])) return { do: 'app-close', name: m[1].trim() };
 
   // ---- A file by name ----
-  if ((m = /^(?:find|look for|search for|where is|where's|найди|поищи|где) (?:me )?(.+)$/.exec(t)) && !NOT_A_FILE_NAME.test(m[1])) {
-    const query = m[1].replace(/\b(?:my|the|a|an|latest|newest|last|recent|most recent|file|files|document|called|named|мой|мою|мои|последний|последнюю|файл|документ)\b/g, ' ').replace(/'s\b/g, '').replace(/\s+/g, ' ').trim();
+  // "where is …" / "где …" counts only when it names a kind of file; "find" and "look for" when nothing says otherwise.
+  if ((m = /^(?:find|look for|search for|where is|where's|найди|поищи|где) (?:me )?(.+)$/u.exec(t)) && !NOT_A_FILE_NAME.test(m[1])
+    && (!/^(?:where is|where's|где) /u.test(t) || FILE_WORDS.test(m[1]))) {
+    const query = m[1].replace(/(?<![\p{L}\p{N}])(?:my|the|a|an|latest|newest|last|recent|most recent|file|files|document|called|named|мой|мою|мои|последний|последнюю|файл|документ)(?![\p{L}\p{N}])/gu, ' ').replace(/'s\b/g, '').replace(/\s+/g, ' ').trim();
     if (query && query.split(' ').length <= 4 && /^[\p{L}\p{N} ._-]+$/u.test(query)) return { do: 'find', query };
   }
   return null;

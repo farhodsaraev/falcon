@@ -12,8 +12,8 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { gitEnv } from './git.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findGit, gitEnv } from './git.js';
 import { removeEngineCopy } from './enginepatch.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -106,23 +106,140 @@ export async function saveWorkshop({ git, dir, message }) {
   return (await w(['rev-parse', 'HEAD'])).out.trim();
 }
 
+// The copy of the code before a change (createBaseCopy) is made in a temporary folder with this name.
+const BASE_COPY_PREFIX = 'falcon-base-';
+// A small test reporter, given to `node --test` as a data: URL: one line per finished test, read below.
+const MARK = '@@falcon-test@@';
+const REPORTER = `data:text/javascript,${encodeURIComponent(`export default async function* (source) {
+  for await (const e of source) {
+    if (e.type !== 'test:pass' && e.type !== 'test:fail') continue;
+    const d = e.data || {};
+    yield ${JSON.stringify(MARK)} + JSON.stringify({ failed: e.type === 'test:fail', name: d.name, nesting: d.nesting, file: d.file,
+      suite: d.details?.type === 'suite', skip: d.skip !== undefined && d.skip !== false, todo: d.todo !== undefined && d.todo !== false,
+      ms: d.details?.duration_ms }) + String.fromCharCode(10);
+  }
+}`)}`;
+
+/** Where the test times of the workshops are kept: beside the workshops, never in Falcon's own folder. */
+function defaultTimesFile(dir) {
+  const parent = path.dirname(path.resolve(dir));
+  return path.basename(parent) === 'workshops' ? path.join(parent, 'test-times.json') : null;
+}
+function readTimes(file) {
+  if (!file) return {};
+  try { const t = JSON.parse(fs.readFileSync(file, 'utf8')); return t && typeof t === 'object' ? t : {}; } catch { return {}; }
+}
+
+/** The test files a workshop's change touches: changed test files, and those that name a changed file. */
+async function touchedTests({ dir, git, files }) {
+  try {
+    if (!git || !fs.existsSync(path.join(dir, '.git'))) return [];
+    const run = (args) => runGit(git, args, { cwd: dir, timeoutMs: 15000 });
+    let base = null;
+    for (const ref of ['personal', 'release']) {
+      const r = await run(['merge-base', 'HEAD', ref]);
+      if (r.code === 0 && r.out.trim()) { base = r.out.trim(); break; }
+    }
+    const changed = new Set();
+    if (base) for (const f of (await run(['diff', '--name-only', base])).out.split('\n')) if (f.trim()) changed.add(f.trim().replace(/\\/g, '/'));
+    for (const line of (await run(['status', '--porcelain', '--untracked-files=all'])).out.split('\n')) {
+      const f = line.slice(3).trim().replace(/^"|"$/g, '').split(' -> ').pop();
+      if (f) changed.add(f.replace(/\\/g, '/'));
+    }
+    if (!changed.size) return [];
+    const names = [...changed].map((f) => path.posix.basename(f)).filter(Boolean);
+    return files.filter((file) => {
+      const rel = path.relative(dir, file).replace(/\\/g, '/');
+      if (changed.has(rel)) return true;
+      let text = '';
+      try { text = fs.readFileSync(file, 'utf8'); } catch { return false; }
+      return names.some((name) => name !== path.basename(file) && text.includes(name));
+    });
+  } catch { return []; }
+}
+
+function killTree(child) {
+  if (!child?.pid) return;
+  if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
+  else { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } } }
+}
+
 /**
  * Runs Falcon's automatic tests in the workshop: all of them, or only `files` (paths inside `dir`).
- * Resolves with { ok, tests, pass, fail, skipped, todo, failing }. A count the summary does not give is -1.
+ * The test files the change touches run first, then the rest, slowest first by the times recorded in
+ * earlier runs (kept beside the workshops, not in Falcon's folder). The run stops at the first failure,
+ * except on the copy of the code before a change, whose full counts the test check compares against.
+ * test/no-network.mjs, when the copy has it, keeps every test away from the internet.
+ * Resolves with { ok, tests, pass, fail, skipped, todo, failing }. A count that could not be read is -1.
  */
-export function testWorkshop({ dir, node = process.execPath, timeoutMs = 15 * 60000, files: only }) {
-  return new Promise((resolve) => {
-    let files = [];
-    if (only) files = only.map((f) => path.resolve(dir, f)).filter((f) => fs.existsSync(f));
-    else { try { files = fs.readdirSync(path.join(dir, 'test')).filter((f) => f.endsWith('.test.js')).map((f) => path.join(dir, 'test', f)); } catch { /* no tests */ } }
-    if (!files.length) return resolve({ ok: false, tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0, failing: [], error: only ? 'None of these test files is there.' : 'This copy of Falcon has no tests.' });
-    // A test run started from inside another one would report to it instead of printing its results.
-    const env = { ...process.env, NODE_NO_WARNINGS: '1' };
-    delete env.NODE_TEST_CONTEXT;
-    execFile(node, ['--test', ...files], { cwd: dir, windowsHide: true, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env }, (err, stdout, stderr) => {
-      resolve({ ...readTestSummary(`${stdout || ''}${stderr || ''}`), exited: err ? 'with an error' : 'cleanly' });
-    });
-  }).then(({ exited, ...result }) => ({ ...result, ok: exited === 'cleanly' && result.fail === 0 && result.pass > 0 }));
+export async function testWorkshop({ dir, node = process.execPath, timeoutMs = 15 * 60000, files: only, git, timesFile = defaultTimesFile(dir), bail = !path.basename(path.resolve(dir)).startsWith(BASE_COPY_PREFIX) }) {
+  let files = [];
+  if (only) files = only.map((f) => path.resolve(dir, f)).filter((f) => fs.existsSync(f));
+  else { try { files = fs.readdirSync(path.join(dir, 'test')).filter((f) => f.endsWith('.test.js')).sort().map((f) => path.join(dir, 'test', f)); } catch { /* no tests */ } }
+  if (!files.length) return { ok: false, tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0, failing: [], error: only ? 'None of these test files is there.' : 'This copy of Falcon has no tests.' };
+
+  // The order: touched first, then slowest first (a file without a recorded time counts as slow: it is new).
+  const rel = (file) => path.relative(dir, file).replace(/\\/g, '/');
+  const times = readTimes(timesFile);
+  const timeOf = (file) => (typeof times[rel(file)] === 'number' ? times[rel(file)] : Infinity);
+  if (files.length > 1) {
+    let gitPath = git;
+    if (gitPath === undefined && fs.existsSync(path.join(dir, '.git'))) { try { gitPath = findGit(); } catch { gitPath = null; } }
+    const first = new Set(await touchedTests({ dir, git: gitPath, files }));
+    files = [...files].sort((a, b) => (first.has(b) - first.has(a)) || (timeOf(b) - timeOf(a)) || a.localeCompare(b));
+  }
+
+  // A test run started from inside another one would report to it instead of printing its results.
+  const env = { ...process.env, NODE_NO_WARNINGS: '1' };
+  delete env.NODE_TEST_CONTEXT;
+  const guard = path.join(dir, 'test', 'no-network.mjs');
+  const args = ['--test', ...(fs.existsSync(guard) ? ['--import', pathToFileURL(guard).href] : []), `--test-reporter=${REPORTER}`, ...files];
+  const counts = { tests: 0, pass: 0, fail: 0, skipped: 0, todo: 0 };
+  const failing = [];
+  const spent = {};
+  let stopped = false;
+  let heard = false;
+  const exited = await new Promise((resolve) => {
+    const child = spawn(node, args, { cwd: dir, windowsHide: true, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    let tail = '';
+    let errors = '';
+    const timer = setTimeout(() => { stopped = true; killTree(child); }, timeoutMs);
+    const take = (line) => {
+      const at = line.indexOf(MARK);
+      if (at < 0) return;
+      let e;
+      try { e = JSON.parse(line.slice(at + MARK.length)); } catch { return; }
+      heard = true;
+      if (e.nesting === 0 && e.file && typeof e.ms === 'number') spent[rel(e.file)] = (spent[rel(e.file)] || 0) + e.ms;
+      if (e.suite) { if (e.failed && !e.todo && !failing.includes(e.name)) failing.push(e.name); return; }
+      counts.tests++;
+      if (e.skip) counts.skipped++;
+      else if (e.todo) counts.todo++;
+      else if (!e.failed) counts.pass++;
+      else {
+        counts.fail++;
+        if (!failing.includes(e.name)) failing.push(e.name);
+        if (bail && !stopped) { stopped = true; killTree(child); }
+      }
+    };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { const lines = (tail + chunk).split('\n'); tail = lines.pop(); lines.forEach(take); });
+    child.stderr.on('data', (chunk) => { if (errors.length < 20000) errors += chunk; });
+    child.on('error', () => { clearTimeout(timer); resolve('with an error'); });
+    child.on('close', (code) => { clearTimeout(timer); if (tail) take(tail); resolve(code === 0 && !stopped ? 'cleanly' : 'with an error'); });
+  });
+
+  // The times of a complete run are kept for the next one.
+  if (timesFile && !stopped && Object.keys(spent).length) {
+    try {
+      const now = readTimes(timesFile);
+      for (const [file, ms] of Object.entries(spent)) now[file] = Math.round(ms);
+      fs.mkdirSync(path.dirname(timesFile), { recursive: true });
+      fs.writeFileSync(timesFile, JSON.stringify(now, null, 1));
+    } catch { /* the order is only a speed-up */ }
+  }
+  const result = heard ? { ...counts, failing } : { tests: -1, pass: -1, fail: -1, skipped: -1, todo: -1, failing };
+  return { ...result, ok: exited === 'cleanly' && result.fail === 0 && result.pass > 0 };
 }
 
 /** The counts and the failing tests from the summary that `node --test` prints at its end. */
@@ -138,7 +255,7 @@ export function readTestSummary(out) {
  * need the code as it was before the change. The workshop copy itself is never disturbed.
  */
 export async function createBaseCopy({ git, dir, base }) {
-  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'falcon-base-'));
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), BASE_COPY_PREFIX));
   fs.rmSync(copy, { recursive: true, force: true });
   const r = await runGit(git, ['worktree', 'add', '--quiet', '--detach', copy, base], { cwd: dir, timeoutMs: 300000 });
   if (r.code !== 0) { fs.rmSync(copy, { recursive: true, force: true }); throw new Error(`The copy of the code before the change could not be made: ${r.out.trim()}`); }

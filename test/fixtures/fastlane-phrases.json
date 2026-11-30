@@ -1,0 +1,1421 @@
+{
+  "about": [
+    "Things a Windows owner says to Falcon, in English and Russian (some Uzbek-flavoured), for test/fastlane-corpus.test.js.",
+    "\"expect\" is what should happen: a matchFast() result, or \"ai\" for a request the fast lane must leave to the AI.",
+    "A phrase labelled \"ai\" that matchFast() catches fails the test (a wrong instant action is the worst case), and so does a fast phrase that gets a different action.",
+    "A fast phrase that matchFast() does not catch is only a coverage miss: it goes to the AI, slower but right.",
+    "\"known\" marks a mistake the fast lane makes today: \"today\" is what matchFast() returns now, and the test checks that, so it stays green while the list stays visible. Remove the marker once fastlane.js is fixed.",
+    "Tune the fast lane on \"dev\" only. \"holdout\" is never used for tuning: it shows whether a rule suits real requests or only the known phrases."
+  ],
+  "dev": [
+    {
+      "say": "Next slide, please.",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "next",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "Falcon, go to the next slide",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "дальше",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "Следующий слайд, пожалуйста",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "Ака, следующий слайд",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "go back",
+      "expect": {
+        "do": "step",
+        "step": -1
+      }
+    },
+    {
+      "say": "previous slide",
+      "expect": {
+        "do": "step",
+        "step": -1
+      }
+    },
+    {
+      "say": "Назад",
+      "expect": {
+        "do": "step",
+        "step": -1
+      }
+    },
+    {
+      "say": "предыдущий слайд",
+      "expect": {
+        "do": "step",
+        "step": -1
+      }
+    },
+    {
+      "say": "Show the last slide",
+      "expect": {
+        "do": "last"
+      }
+    },
+    {
+      "say": "на последний слайд",
+      "expect": {
+        "do": "last"
+      }
+    },
+    {
+      "say": "slide 4",
+      "expect": {
+        "do": "slide",
+        "slide": 4
+      }
+    },
+    {
+      "say": "Go to slide twelve.",
+      "expect": {
+        "do": "slide",
+        "slide": 12
+      }
+    },
+    {
+      "say": "jump to slide number 9",
+      "expect": {
+        "do": "slide",
+        "slide": 9
+      }
+    },
+    {
+      "say": "show the third slide",
+      "expect": {
+        "do": "slide",
+        "slide": 3
+      }
+    },
+    {
+      "say": "Перейди на слайд 6",
+      "expect": {
+        "do": "slide",
+        "slide": 6
+      }
+    },
+    {
+      "say": "на 2-й слайд",
+      "expect": {
+        "do": "slide",
+        "slide": 2
+      }
+    },
+    {
+      "say": "open the second slide",
+      "expect": {
+        "do": "slide",
+        "slide": 2
+      }
+    },
+    {
+      "say": "давай дальше",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "Open the quarterly review presentation",
+      "expect": {
+        "do": "deck",
+        "find": "quarterly review",
+        "slide": 0
+      }
+    },
+    {
+      "say": "open my budget deck and go to slide 3",
+      "expect": {
+        "do": "deck",
+        "find": "budget",
+        "slide": 3
+      }
+    },
+    {
+      "say": "Открой презентацию отчёт за ноябрь",
+      "expect": {
+        "do": "deck",
+        "find": "отчёт за ноябрь",
+        "slide": 0
+      }
+    },
+    {
+      "say": "Покажи презентацию стратегия на слайде 2",
+      "expect": {
+        "do": "deck",
+        "find": "стратегия",
+        "slide": 2
+      }
+    },
+    {
+      "say": "Louder",
+      "expect": {
+        "do": "keys",
+        "keys": "volumeup",
+        "times": 5,
+        "say": "louder"
+      }
+    },
+    {
+      "say": "turn the volume up",
+      "expect": {
+        "do": "keys",
+        "keys": "volumeup",
+        "times": 5,
+        "say": "louder"
+      }
+    },
+    {
+      "say": "погромче",
+      "expect": {
+        "do": "keys",
+        "keys": "volumeup",
+        "times": 5,
+        "say": "louder"
+      }
+    },
+    {
+      "say": "Сделай громче, пожалуйста",
+      "expect": {
+        "do": "keys",
+        "keys": "volumeup",
+        "times": 5,
+        "say": "louder"
+      }
+    },
+    {
+      "say": "volume down",
+      "expect": {
+        "do": "keys",
+        "keys": "volumedown",
+        "times": 5,
+        "say": "quieter"
+      }
+    },
+    {
+      "say": "quieter please",
+      "expect": {
+        "do": "keys",
+        "keys": "volumedown",
+        "times": 5,
+        "say": "quieter"
+      }
+    },
+    {
+      "say": "Потише",
+      "expect": {
+        "do": "keys",
+        "keys": "volumedown",
+        "times": 5,
+        "say": "quieter"
+      }
+    },
+    {
+      "say": "убавь звук",
+      "expect": {
+        "do": "keys",
+        "keys": "volumedown",
+        "times": 5,
+        "say": "quieter"
+      }
+    },
+    {
+      "say": "pause",
+      "expect": {
+        "do": "keys",
+        "keys": "playpause",
+        "times": 1,
+        "say": "playpause"
+      }
+    },
+    {
+      "say": "Play the music",
+      "expect": {
+        "do": "keys",
+        "keys": "playpause",
+        "times": 1,
+        "say": "playpause"
+      }
+    },
+    {
+      "say": "пауза",
+      "expect": {
+        "do": "keys",
+        "keys": "playpause",
+        "times": 1,
+        "say": "playpause"
+      }
+    },
+    {
+      "say": "включи музыку",
+      "expect": {
+        "do": "keys",
+        "keys": "playpause",
+        "times": 1,
+        "say": "playpause"
+      }
+    },
+    {
+      "say": "next song",
+      "expect": {
+        "do": "keys",
+        "keys": "nexttrack",
+        "times": 1,
+        "say": "next"
+      }
+    },
+    {
+      "say": "skip this track",
+      "expect": {
+        "do": "keys",
+        "keys": "nexttrack",
+        "times": 1,
+        "say": "next"
+      }
+    },
+    {
+      "say": "следующий трек",
+      "expect": {
+        "do": "keys",
+        "keys": "nexttrack",
+        "times": 1,
+        "say": "next"
+      }
+    },
+    {
+      "say": "previous track",
+      "expect": {
+        "do": "keys",
+        "keys": "prevtrack",
+        "times": 1,
+        "say": "previous"
+      }
+    },
+    {
+      "say": "предыдущая песня",
+      "expect": {
+        "do": "keys",
+        "keys": "prevtrack",
+        "times": 1,
+        "say": "previous"
+      }
+    },
+    {
+      "say": "чуть-чуть потише сделай",
+      "expect": {
+        "do": "keys",
+        "keys": "volumedown",
+        "times": 5,
+        "say": "quieter"
+      }
+    },
+    {
+      "say": "Илтимос, громче",
+      "expect": {
+        "do": "keys",
+        "keys": "volumeup",
+        "times": 5,
+        "say": "louder"
+      }
+    },
+    {
+      "say": "Hello",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "Hi there!",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "Привет",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "Добрый день",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "Ассалому алейкум",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "Thanks",
+      "expect": {
+        "do": "thanks"
+      }
+    },
+    {
+      "say": "Thank you very much, Falcon",
+      "expect": {
+        "do": "thanks"
+      }
+    },
+    {
+      "say": "Спасибо большое",
+      "expect": {
+        "do": "thanks"
+      }
+    },
+    {
+      "say": "Рахмат",
+      "expect": {
+        "do": "thanks"
+      }
+    },
+    {
+      "say": "hey falcon",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "Change my wallpaper",
+      "expect": {
+        "do": "wallpaper"
+      }
+    },
+    {
+      "say": "new background",
+      "expect": {
+        "do": "wallpaper"
+      }
+    },
+    {
+      "say": "Поменяй обои",
+      "expect": {
+        "do": "wallpaper"
+      }
+    },
+    {
+      "say": "смени фон рабочего стола",
+      "expect": {
+        "do": "wallpaper"
+      }
+    },
+    {
+      "say": "What time is it?",
+      "expect": {
+        "do": "time"
+      }
+    },
+    {
+      "say": "который час",
+      "expect": {
+        "do": "time"
+      }
+    },
+    {
+      "say": "сколько сейчас времени",
+      "expect": {
+        "do": "time"
+      }
+    },
+    {
+      "say": "What's the date today?",
+      "expect": {
+        "do": "date"
+      }
+    },
+    {
+      "say": "какое сегодня число",
+      "expect": {
+        "do": "date"
+      }
+    },
+    {
+      "say": "What day is it today?",
+      "expect": {
+        "do": "date"
+      }
+    },
+    {
+      "say": "Open Excel",
+      "expect": {
+        "do": "app-open",
+        "name": "excel"
+      }
+    },
+    {
+      "say": "open word",
+      "expect": {
+        "do": "app-open",
+        "name": "word"
+      }
+    },
+    {
+      "say": "launch Chrome",
+      "expect": {
+        "do": "app-open",
+        "name": "chrome"
+      }
+    },
+    {
+      "say": "Start Telegram",
+      "expect": {
+        "do": "app-open",
+        "name": "telegram"
+      }
+    },
+    {
+      "say": "открой калькулятор",
+      "expect": {
+        "do": "app-open",
+        "name": "калькулятор"
+      }
+    },
+    {
+      "say": "Запусти Zoom",
+      "expect": {
+        "do": "app-open",
+        "name": "zoom"
+      }
+    },
+    {
+      "say": "open the calculator app",
+      "expect": {
+        "do": "app-open",
+        "name": "calculator"
+      }
+    },
+    {
+      "say": "bring up notepad",
+      "expect": {
+        "do": "app-open",
+        "name": "notepad"
+      }
+    },
+    {
+      "say": "open control panel",
+      "expect": {
+        "do": "app-open",
+        "name": "control panel"
+      }
+    },
+    {
+      "say": "открой диспетчер задач",
+      "expect": {
+        "do": "app-open",
+        "name": "диспетчер задач"
+      }
+    },
+    {
+      "say": "switch to Outlook",
+      "expect": {
+        "do": "app-open",
+        "name": "outlook"
+      }
+    },
+    {
+      "say": "open settings",
+      "expect": {
+        "do": "app-open",
+        "name": "settings"
+      }
+    },
+    {
+      "say": "close notepad",
+      "expect": {
+        "do": "app-close",
+        "name": "notepad"
+      }
+    },
+    {
+      "say": "Close Excel",
+      "expect": {
+        "do": "app-close",
+        "name": "excel"
+      }
+    },
+    {
+      "say": "закрой телеграм",
+      "expect": {
+        "do": "app-close",
+        "name": "телеграм"
+      }
+    },
+    {
+      "say": "quit spotify",
+      "expect": {
+        "do": "app-close",
+        "name": "spotify"
+      }
+    },
+    {
+      "say": "open file explorer",
+      "expect": {
+        "do": "app-open",
+        "name": "file explorer"
+      }
+    },
+    {
+      "say": "Find my latest invoice",
+      "expect": {
+        "do": "find",
+        "query": "invoice"
+      }
+    },
+    {
+      "say": "find the contract",
+      "expect": {
+        "do": "find",
+        "query": "contract"
+      }
+    },
+    {
+      "say": "look for budget 2026",
+      "expect": {
+        "do": "find",
+        "query": "budget 2026"
+      }
+    },
+    {
+      "say": "найди договор аренды",
+      "expect": {
+        "do": "find",
+        "query": "договор аренды"
+      }
+    },
+    {
+      "say": "поищи мой паспорт",
+      "expect": {
+        "do": "find",
+        "query": "паспорт"
+      }
+    },
+    {
+      "say": "where's my resume",
+      "expect": {
+        "do": "find",
+        "query": "resume"
+      }
+    },
+    {
+      "say": "find the file called tax return",
+      "expect": {
+        "do": "find",
+        "query": "tax return"
+      }
+    },
+    {
+      "say": "Good morning, Falcon.",
+      "expect": "ai"
+    },
+    {
+      "say": "Open bbc.com and read me the top headline",
+      "expect": "ai"
+    },
+    {
+      "say": "open it",
+      "expect": "ai"
+    },
+    {
+      "say": "Open the invoice",
+      "expect": "ai"
+    },
+    {
+      "say": "Open my email",
+      "expect": "ai"
+    },
+    {
+      "say": "открой почту",
+      "expect": "ai"
+    },
+    {
+      "say": "open YouTube",
+      "expect": "ai"
+    },
+    {
+      "say": "открой ютуб",
+      "expect": "ai"
+    },
+    {
+      "say": "Find last month's invoice",
+      "expect": "ai"
+    },
+    {
+      "say": "find the email from Aziz about the contract",
+      "expect": "ai"
+    },
+    {
+      "say": "find out who founded Uzum",
+      "expect": "ai"
+    },
+    {
+      "say": "What is on slide 5?",
+      "expect": "ai"
+    },
+    {
+      "say": "Delete the old report",
+      "expect": "ai"
+    },
+    {
+      "say": "close everything",
+      "expect": "ai"
+    },
+    {
+      "say": "закрой всё",
+      "expect": "ai"
+    },
+    {
+      "say": "Send the deck to Ahmed",
+      "expect": "ai"
+    },
+    {
+      "say": "What is on my screen right now?",
+      "expect": "ai"
+    },
+    {
+      "say": "change my wallpaper to the photo of my daughter",
+      "expect": "ai"
+    },
+    {
+      "say": "Hi, can you find my invoice and email it?",
+      "expect": "ai"
+    },
+    {
+      "say": "what's the weather in Tashkent",
+      "expect": "ai"
+    },
+    {
+      "say": "какая погода завтра",
+      "expect": "ai"
+    },
+    {
+      "say": "Remind me to call mum at 6",
+      "expect": "ai"
+    },
+    {
+      "say": "напомни позвонить маме в шесть",
+      "expect": "ai"
+    },
+    {
+      "say": "Write a letter to my landlord",
+      "expect": "ai"
+    },
+    {
+      "say": "напиши письмо Азизу",
+      "expect": "ai"
+    },
+    {
+      "say": "what time is it in New York",
+      "expect": "ai"
+    },
+    {
+      "say": "what day is it tomorrow",
+      "expect": "ai"
+    },
+    {
+      "say": "How much is the dollar in sums today?",
+      "expect": "ai"
+    },
+    {
+      "say": "Курс доллара на сегодня",
+      "expect": "ai"
+    },
+    {
+      "say": "Summarise this presentation",
+      "expect": "ai"
+    },
+    {
+      "say": "Make a presentation about our sales",
+      "expect": "ai"
+    },
+    {
+      "say": "сделай презентацию про продажи",
+      "expect": "ai"
+    },
+    {
+      "say": "Translate this into Uzbek",
+      "expect": "ai"
+    },
+    {
+      "say": "Переведи на узбекский",
+      "expect": "ai"
+    },
+    {
+      "say": "where is Samarkand",
+      "expect": "ai"
+    },
+    {
+      "say": "где находится Самарканд",
+      "expect": "ai"
+    },
+    {
+      "say": "find cheap flights to Tashkent",
+      "expect": "ai"
+    },
+    {
+      "say": "look for a job in Tashkent",
+      "expect": "ai"
+    },
+    {
+      "say": "where is my phone",
+      "expect": "ai"
+    },
+    {
+      "say": "где мой телефон",
+      "expect": "ai"
+    },
+    {
+      "say": "close all windows",
+      "expect": "ai"
+    },
+    {
+      "say": "закрой все окна",
+      "expect": "ai"
+    },
+    {
+      "say": "switch to English",
+      "expect": "ai"
+    },
+    {
+      "say": "включи свет",
+      "expect": "ai"
+    },
+    {
+      "say": "включи вай фай",
+      "expect": "ai"
+    },
+    {
+      "say": "open my documents",
+      "expect": "ai"
+    },
+    {
+      "say": "открой загрузки",
+      "expect": "ai"
+    },
+    {
+      "say": "Shut down the computer",
+      "expect": "ai"
+    },
+    {
+      "say": "выключи компьютер",
+      "expect": "ai"
+    },
+    {
+      "say": "restart the PC",
+      "expect": "ai"
+    },
+    {
+      "say": "перезагрузи компьютер",
+      "expect": "ai"
+    },
+    {
+      "say": "start a timer for ten minutes",
+      "expect": "ai"
+    },
+    {
+      "say": "Play Shahzoda on YouTube",
+      "expect": "ai"
+    },
+    {
+      "say": "включи песню Шахзоды",
+      "expect": "ai"
+    },
+    {
+      "say": "Who are you?",
+      "expect": "ai"
+    },
+    {
+      "say": "кто ты",
+      "expect": "ai"
+    },
+    {
+      "say": "Tell me a joke",
+      "expect": "ai"
+    },
+    {
+      "say": "расскажи анекдот",
+      "expect": "ai"
+    },
+    {
+      "say": "falcon",
+      "expect": "ai"
+    },
+    {
+      "say": "okay",
+      "expect": "ai"
+    },
+    {
+      "say": "Good night",
+      "expect": "ai"
+    },
+    {
+      "say": "спокойной ночи",
+      "expect": "ai"
+    },
+    {
+      "say": "empty the recycle bin",
+      "expect": "ai"
+    },
+    {
+      "say": "очисти корзину",
+      "expect": "ai"
+    },
+    {
+      "say": "Open Word and write a letter to my landlord",
+      "expect": "ai"
+    },
+    {
+      "say": "open the sales report",
+      "expect": "ai"
+    },
+    {
+      "say": "run a virus scan",
+      "expect": "ai"
+    }
+  ],
+  "holdout": [
+    {
+      "say": "go forward",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "вперёд",
+      "expect": {
+        "do": "step",
+        "step": 1
+      }
+    },
+    {
+      "say": "back one",
+      "expect": {
+        "do": "step",
+        "step": -1
+      }
+    },
+    {
+      "say": "на предыдущий слайд",
+      "expect": {
+        "do": "step",
+        "step": -1
+      }
+    },
+    {
+      "say": "jump to the last slide",
+      "expect": {
+        "do": "last"
+      }
+    },
+    {
+      "say": "последний слайд",
+      "expect": {
+        "do": "last"
+      }
+    },
+    {
+      "say": "go to slide 15",
+      "expect": {
+        "do": "slide",
+        "slide": 15
+      }
+    },
+    {
+      "say": "show slide seven",
+      "expect": {
+        "do": "slide",
+        "slide": 7
+      }
+    },
+    {
+      "say": "слайд номер 8",
+      "expect": {
+        "do": "slide",
+        "slide": 8
+      }
+    },
+    {
+      "say": "покажи 5 слайд",
+      "expect": {
+        "do": "slide",
+        "slide": 5
+      }
+    },
+    {
+      "say": "the first slide",
+      "expect": {
+        "do": "slide",
+        "slide": 1
+      }
+    },
+    {
+      "say": "open the marketing plan deck",
+      "expect": {
+        "do": "deck",
+        "find": "marketing plan",
+        "slide": 0
+      }
+    },
+    {
+      "say": "start our investor presentation on slide 2",
+      "expect": {
+        "do": "deck",
+        "find": "investor",
+        "slide": 2
+      }
+    },
+    {
+      "say": "запусти презентацию бюджет",
+      "expect": {
+        "do": "deck",
+        "find": "бюджет",
+        "slide": 0
+      }
+    },
+    {
+      "say": "increase the volume",
+      "expect": {
+        "do": "keys",
+        "keys": "volumeup",
+        "times": 5,
+        "say": "louder"
+      }
+    },
+    {
+      "say": "громче",
+      "expect": {
+        "do": "keys",
+        "keys": "volumeup",
+        "times": 5,
+        "say": "louder"
+      }
+    },
+    {
+      "say": "lower the volume",
+      "expect": {
+        "do": "keys",
+        "keys": "volumedown",
+        "times": 5,
+        "say": "quieter"
+      }
+    },
+    {
+      "say": "тише, пожалуйста",
+      "expect": {
+        "do": "keys",
+        "keys": "volumedown",
+        "times": 5,
+        "say": "quieter"
+      }
+    },
+    {
+      "say": "resume the music",
+      "expect": {
+        "do": "keys",
+        "keys": "playpause",
+        "times": 1,
+        "say": "playpause"
+      }
+    },
+    {
+      "say": "останови музыку",
+      "expect": {
+        "do": "keys",
+        "keys": "playpause",
+        "times": 1,
+        "say": "playpause"
+      }
+    },
+    {
+      "say": "поставь на паузу",
+      "expect": {
+        "do": "keys",
+        "keys": "playpause",
+        "times": 1,
+        "say": "playpause"
+      }
+    },
+    {
+      "say": "skip",
+      "expect": {
+        "do": "keys",
+        "keys": "nexttrack",
+        "times": 1,
+        "say": "next"
+      }
+    },
+    {
+      "say": "следующую песню",
+      "expect": {
+        "do": "keys",
+        "keys": "nexttrack",
+        "times": 1,
+        "say": "next"
+      }
+    },
+    {
+      "say": "last song",
+      "expect": {
+        "do": "keys",
+        "keys": "prevtrack",
+        "times": 1,
+        "say": "previous"
+      }
+    },
+    {
+      "say": "hey",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "здравствуйте",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "салам",
+      "expect": {
+        "do": "hello"
+      }
+    },
+    {
+      "say": "many thanks",
+      "expect": {
+        "do": "thanks"
+      }
+    },
+    {
+      "say": "благодарю",
+      "expect": {
+        "do": "thanks"
+      }
+    },
+    {
+      "say": "спасибо, фалкон",
+      "expect": {
+        "do": "thanks"
+      }
+    },
+    {
+      "say": "another wallpaper",
+      "expect": {
+        "do": "wallpaper"
+      }
+    },
+    {
+      "say": "set a different desktop background",
+      "expect": {
+        "do": "wallpaper"
+      }
+    },
+    {
+      "say": "другие обои",
+      "expect": {
+        "do": "wallpaper"
+      }
+    },
+    {
+      "say": "what is the time",
+      "expect": {
+        "do": "time"
+      }
+    },
+    {
+      "say": "time",
+      "expect": {
+        "do": "time"
+      }
+    },
+    {
+      "say": "какой сегодня день",
+      "expect": {
+        "do": "date"
+      }
+    },
+    {
+      "say": "what is the date",
+      "expect": {
+        "do": "date"
+      }
+    },
+    {
+      "say": "open powerpoint",
+      "expect": {
+        "do": "app-open",
+        "name": "powerpoint"
+      }
+    },
+    {
+      "say": "run paint",
+      "expect": {
+        "do": "app-open",
+        "name": "paint"
+      }
+    },
+    {
+      "say": "открой ворд",
+      "expect": {
+        "do": "app-open",
+        "name": "ворд"
+      }
+    },
+    {
+      "say": "включи телеграм",
+      "expect": {
+        "do": "app-open",
+        "name": "телеграм"
+      }
+    },
+    {
+      "say": "launch the camera app",
+      "expect": {
+        "do": "app-open",
+        "name": "camera"
+      }
+    },
+    {
+      "say": "запусти хром",
+      "expect": {
+        "do": "app-open",
+        "name": "хром"
+      }
+    },
+    {
+      "say": "close chrome",
+      "expect": {
+        "do": "app-close",
+        "name": "chrome"
+      }
+    },
+    {
+      "say": "закрой калькулятор",
+      "expect": {
+        "do": "app-close",
+        "name": "калькулятор"
+      }
+    },
+    {
+      "say": "exit zoom",
+      "expect": {
+        "do": "app-close",
+        "name": "zoom"
+      }
+    },
+    {
+      "say": "find my passport scan",
+      "expect": {
+        "do": "find",
+        "query": "passport scan"
+      }
+    },
+    {
+      "say": "search for the lease agreement",
+      "expect": {
+        "do": "find",
+        "query": "lease agreement"
+      }
+    },
+    {
+      "say": "найди мой диплом",
+      "expect": {
+        "do": "find",
+        "query": "диплом"
+      }
+    },
+    {
+      "say": "где мой файл отчет",
+      "expect": {
+        "do": "find",
+        "query": "отчет"
+      }
+    },
+    {
+      "say": "open the door",
+      "expect": "ai"
+    },
+    {
+      "say": "open google and search for hotels",
+      "expect": "ai"
+    },
+    {
+      "say": "open my inbox",
+      "expect": "ai"
+    },
+    {
+      "say": "открой сайт uzum",
+      "expect": "ai"
+    },
+    {
+      "say": "find my email from the bank",
+      "expect": "ai"
+    },
+    {
+      "say": "find hotels in Bukhara",
+      "expect": "ai"
+    },
+    {
+      "say": "where are you",
+      "expect": "ai"
+    },
+    {
+      "say": "где ты",
+      "expect": "ai"
+    },
+    {
+      "say": "quit smoking tips",
+      "expect": "ai"
+    },
+    {
+      "say": "run cmd as administrator",
+      "expect": "ai"
+    },
+    {
+      "say": "start windows update",
+      "expect": "ai"
+    },
+    {
+      "say": "включи блютуз",
+      "expect": "ai"
+    },
+    {
+      "say": "close Chrome tabs",
+      "expect": "ai"
+    },
+    {
+      "say": "what is on the next slide",
+      "expect": "ai"
+    },
+    {
+      "say": "go back to the previous email",
+      "expect": "ai"
+    },
+    {
+      "say": "Read my last message",
+      "expect": "ai"
+    },
+    {
+      "say": "прочитай последнее сообщение",
+      "expect": "ai"
+    },
+    {
+      "say": "How are you?",
+      "expect": "ai"
+    },
+    {
+      "say": "Привет, как дела?",
+      "expect": "ai"
+    },
+    {
+      "say": "Thanks, now open my mail",
+      "expect": "ai"
+    },
+    {
+      "say": "Спасибо, а теперь открой почту",
+      "expect": "ai"
+    },
+    {
+      "say": "Can you make the text bigger?",
+      "expect": "ai"
+    },
+    {
+      "say": "сделай шрифт побольше",
+      "expect": "ai"
+    },
+    {
+      "say": "turn off the screen",
+      "expect": "ai"
+    },
+    {
+      "say": "Book a table for two tonight",
+      "expect": "ai"
+    },
+    {
+      "say": "закажи такси до дома",
+      "expect": "ai"
+    },
+    {
+      "say": "what did I do yesterday",
+      "expect": "ai"
+    },
+    {
+      "say": "что у меня сегодня в календаре",
+      "expect": "ai"
+    },
+    {
+      "say": "take a screenshot",
+      "expect": "ai"
+    },
+    {
+      "say": "сделай скриншот",
+      "expect": "ai"
+    },
+    {
+      "say": "play some jazz",
+      "expect": "ai"
+    },
+    {
+      "say": "find a good restaurant near me",
+      "expect": "ai"
+    },
+    {
+      "say": "look for my keys",
+      "expect": "ai"
+    },
+    {
+      "say": "open the last file I downloaded",
+      "expect": "ai"
+    },
+    {
+      "say": "поставь будильник на 7 утра",
+      "expect": "ai"
+    },
+    {
+      "say": "set an alarm for 7",
+      "expect": "ai"
+    },
+    {
+      "say": "close this",
+      "expect": "ai"
+    },
+    {
+      "say": "закрой окно",
+      "expect": "ai"
+    }
+  ]
+}

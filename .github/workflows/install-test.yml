@@ -186,7 +186,7 @@ jobs:
           openclaw config get tools.web.search.provider || true
 
       - name: Unit checks
-        run: node --test "test/*.test.js"
+        run: node --test --import ./test/no-network.mjs "test/*.test.js"
 
       - name: Uninstall removes Falcon and the engine, and with --delete-data what he knew
         run: |
@@ -353,7 +353,8 @@ jobs:
         id: unit
         shell: powershell
         run: |
-          & $env:FALCON_NODE --test (Get-ChildItem test\*.test.js | ForEach-Object FullName)
+          # test/no-network.mjs: a test that tries to reach a host other than this computer fails.
+          & $env:FALCON_NODE --test --import ./test/no-network.mjs (Get-ChildItem test\*.test.js | ForEach-Object FullName)
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Self-repair workshop - portable Git, a change switched in, and a broken one put back

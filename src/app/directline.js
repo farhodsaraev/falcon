@@ -168,8 +168,9 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
    * so the caller may send it another way; an AbortError when `signal` stopped it.
    *   onDelta(text)          each new piece of the answer
    *   onStep({ name, args }) each tool he starts
+   *   onEvent(event, payload) every engine event of this run, untouched (the quality check's step trace)
    */
-  async function chat({ sessionKey, message, onDelta = () => {}, onStep = () => {}, signal }) {
+  async function chat({ sessionKey, message, onDelta = () => {}, onStep = () => {}, onEvent = null, signal }) {
     try { await connect(); } catch (err) { err.started = false; throw err; }
     const runId = `falcon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     let full = '';
@@ -181,6 +182,7 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
     const stopped = () => Object.assign(new Error('stopped'), { name: 'AbortError' });
     runs.set(runId, (event, payload) => {
       if (event === 'closed') return settle.reject(Object.assign(new DirectLineUnavailable('the line closed while he was working'), { started: true }));
+      if (onEvent) { try { onEvent(event, payload); } catch { /* watching only */ } }
       if (event === 'agent') {
         if (payload.stream === 'tool' && payload.data?.phase === 'start') {
           // Words written before a step and words written after it are separate passages.
@@ -246,6 +248,17 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
     return () => { followers.delete(follower); };
   }
 
+  /**
+   * The stored record of a conversation: the engine's `sessions.get` ({ key, limit }) answers { messages }, with
+   * the step results the live events leave out (engine protocol docs 2026.11.5, rpc-session-control.md).
+   * Used by the quality check after an attempt. Resolves with the messages; throws when the engine refused.
+   */
+  async function history(sessionKey, { limit = 200 } = {}) {
+    await connect();
+    const answer = await send('sessions.get', { key: sessionKey, limit }, 30000);
+    return Array.isArray(answer?.messages) ? answer.messages : [];
+  }
+
   /** Tells the engine to abandon whatever is running in a conversation. */
   function stop(sessionKey) {
     return connect().then(() => send('chat.abort', { sessionKey }, 10000)).then(() => true, () => false);
@@ -272,7 +285,7 @@ export function createDirectLine({ readGateway, WebSocketImpl = globalThis.WebSo
   }
 
   return {
-    chat, watch, follow, stop, connect, onApprovals, resolveApproval,
+    chat, watch, follow, stop, connect, onApprovals, resolveApproval, history,
     close: () => drop('closed'),
     connected: () => Boolean(ready && ws),
     // True while the line is open and has loaded the waiting approvals: the window then needs no polling.

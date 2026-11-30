@@ -61,7 +61,11 @@ Falcon files with adapted code. Each file starts with a line in this form:
     installer/install.ps1
     installer/tray.ps1
     scripts/quality-check.mjs
+    scripts/quality/aggregate.mjs
+    scripts/quality/attempt.mjs
     scripts/quality/cases.mjs
+    scripts/quality/checks.mjs
+    scripts/quality/judge.mjs
     scripts/quality/spend.mjs
     scripts/release.mjs
     src/app/failures.js
@@ -74,6 +78,7 @@ Falcon files with adapted code. Each file starts with a line in this form:
     src/app/updater.js
     src/app/watchdog.mjs
     test/keepout.test.js
+    test/quality-grading.test.js
     ui/bridge.js
     ui/chats.js
     ui/errors.js

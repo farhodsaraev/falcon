@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +13,25 @@ test('versions are compared part by part', () => {
   assert.equal(newerVersion('0.10.0', '0.9.0'), true);
   assert.equal(newerVersion('', '0.2.0'), false);
 });
+
+// Runs an update on a fake clock (node:test mock.timers): the clock is moved on in small steps while the
+// update runs, then past the 0.8 seconds Falcon waits before starting the installer, so a test sees
+// whether the installer starts without waiting a real second.
+async function withFakeClock(run) {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let settled = null;
+    run().then((value) => { settled = { value }; }, (error) => { settled = { error }; });
+    for (let i = 0; !settled; i++) {
+      if (i > 20000) throw new Error('the update did not finish on the fake clock');
+      mock.timers.tick(20);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    mock.timers.tick(1000);
+    if (settled.error) throw settled.error;
+    return settled.value;
+  } finally { mock.timers.reset(); }
+}
 
 // One Falcon with stand-ins for everything an update touches.
 // engineAfter: 'ok' (installed, exit 0), 'stopped' (installed, but the updater reports failure and leaves the
@@ -82,13 +101,12 @@ test('Update: the engine goes to the tested version only, Falcon is re-taught, t
   try {
     const status = await f.status();
     assert.deepEqual([status.falconNewer, status.engineNewer, status.canUpdateFalcon], [true, true, true]);
-    const result = await f.update();
+    const result = await withFakeClock(() => f.update());
     assert.deepEqual(result, { ok: true, restarting: true, engineUpdated: true });
     assert.equal(f.did[0], 'update --tag 2026.11.5 --yes --no-restart', 'the tested version, by name, never simply the latest');
     assert.ok(!f.did.includes('update repair --yes'), 'a clean update needs no repair');
     assert.ok(f.did.includes('gateway start'));
     assert.ok(f.did.includes('re-taught'));
-    await new Promise((r) => setTimeout(r, 1000));
     assert.equal(f.did.at(-1), 'installer', 'the installer runs last, because it closes Falcon');
   } finally { await f.server.close(); }
 });
@@ -96,18 +114,16 @@ test('Update: the engine goes to the tested version only, Falcon is re-taught, t
 test('Update: a copy run from its project folder updates only the engine, and a failed engine update changes nothing else', async () => {
   let f = await falcon({ mine: { version: '0.2.0' }, published: { version: '0.3.0', falconEngine: '2026.11.5' }, engineNow: '2026.11.4', installed: false });
   try {
-    assert.deepEqual(await f.update(), { ok: true, restarting: false, engineUpdated: true });
-    await new Promise((r) => setTimeout(r, 1000));
+    assert.deepEqual(await withFakeClock(() => f.update()), { ok: true, restarting: false, engineUpdated: true });
     assert.ok(!f.did.includes('installer'));
   } finally { await f.server.close(); }
 
   f = await falcon({ mine: { version: '0.2.0' }, published: { version: '0.3.0', falconEngine: '2026.11.5' }, engineNow: '2026.11.4', engineAfter: 'failed' });
   try {
-    const result = await f.update();
+    const result = await withFakeClock(() => f.update());
     assert.equal(result.ok, false);
     assert.match(result.error, /engine could not be updated/);
     assert.doesNotMatch(result.detail, /openclaw/i, 'the engine\'s name stays out of what the window shows');
-    await new Promise((r) => setTimeout(r, 1000));
     assert.ok(!f.did.includes('installer') && !f.did.includes('re-taught'));
   } finally { await f.server.close(); }
 });

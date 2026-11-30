@@ -32,8 +32,22 @@ jobs:
         with:
           node-version: lts/*
 
+      # check-tests.mjs loads test/no-network.mjs, so no test can reach a host other than this computer;
+      # it includes the fast-lane phrase corpus and the no-dependency check (test/architecture.test.js).
       - name: Automatic tests
         run: node scripts/check-tests.mjs
+
+      # Falcon's window in headless Edge with a stand-in engine: seven screens, no script errors, within budgets.
+      - name: Window smoke check in headless Edge
+        run: node scripts/ui-check.mjs --out ui-check-shots
+
+      - name: Keep the window screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: ui-check-shots
+          path: ui-check-shots
+          if-no-files-found: ignore
 
       - name: Syntax check of every script
         shell: powershell

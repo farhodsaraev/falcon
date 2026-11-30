@@ -30,6 +30,20 @@ function stableNode() {
   return process.execPath;
 }
 
+/**
+ * Falcon's rule files made personal: "sir" and «сэр» become the user's chosen form of address (when it is not
+ * "sir"), and the {{ADDRESS_RULE}}, {{USER_FACTS}} and {{TELEGRAM_RULE}} placeholders are filled. Exported so the
+ * quality check's judge reads the same SOUL.md the user's Falcon has. Placeholders without a value are left out.
+ */
+export function personaliseText(text, { callMe = 'sir', addressRule = '', userFacts = '', telegramRule = '' } = {}) {
+  const custom = String(callMe).toLowerCase() !== 'sir';
+  return (custom ? text.replace(/\bsir\b/g, callMe).replace(/сэр/g, callMe) : text)
+    .replaceAll('{{ADDRESS_RULE}}', addressRule)
+    .replaceAll('{{USER_FACTS}}', userFacts)
+    .replaceAll('{{TELEGRAM_RULE}}', telegramRule);
+}
+export { personaliseText as personalise };
+
 /** Default way to run an engine command when no runner is passed in. */
 /**
  * One argument quoted the way Windows programs read their command line: backslashes before a quote, and at
@@ -264,10 +278,7 @@ export async function installFalcon({
   const telegramRule = telegramChat
     ? `use the message tool with channel \`telegram\` and target \`${telegramChat}\`, which is his own Telegram chat.`
     : 'his Telegram is not connected to you yet; say so in one sentence and that he can connect it with the Telegram button in your window.';
-  const personalise = (text) => (custom ? text.replace(/\bsir\b/g, callMe).replace(/сэр/g, callMe) : text)
-    .replaceAll('{{ADDRESS_RULE}}', addressRule)
-    .replaceAll('{{USER_FACTS}}', userFacts)
-    .replaceAll('{{TELEGRAM_RULE}}', telegramRule);
+  const personalise = (text) => personaliseText(text, { callMe, addressRule, userFacts, telegramRule });
   // Where the engine keeps what Falcon learns (its "workshop-skills", beside his agent's own files).
   const learnedDir = path.join(path.dirname(workspace), 'agents', 'falcon', 'agent', 'workshop-skills');
   const fill = (text, skillDir = '') => text

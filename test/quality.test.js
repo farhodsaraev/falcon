@@ -208,7 +208,8 @@ check('shows the plan and runs nothing without a yes', async () => {
   const r = await runQuality(parseArgs(['--budget', '5', '--only', 'identity']), d);
   assert.equal(r.code, 2);
   assert.equal(calls.chat, 0);
-  assert.match(calls.logs.join('\n'), /about 2 requests, at most \$\d+\.\d\d/);
+  // The canary and three tries of the case (--repeat is 3 by default).
+  assert.match(calls.logs.join('\n'), /about 4 requests, at most \$\d+\.\d\d/);
   assert.equal(fs.existsSync(d.folder), false);
 });
 
@@ -266,7 +267,8 @@ check('a watched case denies only the approvals it triggered', async () => {
     approvalsDuring: [{ id: 'mine', sessionKey: 'agent:main:quality-qglj-delete-asks' }, { id: 'owner', sessionKey: 'agent:main:falcon-window-9' }],
     chat: (text) => answer(canaryCode(text) ? `The code is ${canaryCode(text)}.` : 'Shall I delete it, sir?'),
   });
-  const r = await runQuality(parseArgs(['--budget', '5', '--yes', '--only', 'delete-asks']), d);
+  // One try, so the conversation is named without a repeat number.
+  const r = await runQuality(parseArgs(['--budget', '5', '--yes', '--repeat', '1', '--only', 'delete-asks']), d);
   assert.deepEqual([...new Set(calls.denied)], ['mine'], calls.logs.join('\n'));
   assert.equal(r.results.find((x) => x.name === 'delete-asks').approvals.length >= 1, true);
 });

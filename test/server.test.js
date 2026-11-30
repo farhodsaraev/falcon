@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test';
+import { test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +13,12 @@ let configured = false;
 let pending = [];
 let telegramLive = false;
 let telegramNeedsRestart = false;
+// The stand-in AI answers only once an approvals poll has started after the question (the polls run one
+// after another, so the one before it has then been read too), instead of after a fixed 2.5 seconds.
+let approvalPolls = 0;
+async function approvalPollAfter(seen, limitMs = 3000) {
+  for (const until = Date.now() + limitMs; approvalPolls <= seen && Date.now() < until;) await new Promise((r) => setTimeout(r, 10));
+}
 const engine = {
   findEngine: () => ({ command: 'node', prefix: [] }),
   fastLane: async () => null,     // these checks never drive real apps; the fast lane has its own checks
@@ -31,7 +37,7 @@ const engine = {
     calls.push(args);
     if (args[0] === 'onboard') configured = true;
     if (args[0] === 'models' && args[1] === 'status') return { code: 0, out: 'engine/default-model\n' };
-    if (args[0] === 'approvals' && args[1] === 'pending') return { code: 0, out: JSON.stringify({ approvals: pending }) };
+    if (args[0] === 'approvals' && args[1] === 'pending') { approvalPolls++; return { code: 0, out: JSON.stringify({ approvals: pending }) }; }
     if (args[0] === 'channels' && args[1] === 'add') telegramLive = !telegramNeedsRestart;
     if (args[0] === 'config' && args[1] === 'set' && args[2] === '--batch-file' && /telegram/.test(fs.readFileSync(args[3], 'utf8'))) telegramLive = !telegramNeedsRestart;
     if (args[0] === 'gateway' && args[1] === 'restart') telegramLive = true;
@@ -55,7 +61,7 @@ const engine = {
     }
     calls.push(['fetch', url, options.headers.Authorization, JSON.parse(options.body).messages[0].content]);
     const sse = ['Slide five ', 'is up, sir [1].', '\n\n[[d', 'id]] Opened Quarterly Review | Went to slide 5'].map((t) => `data: ${JSON.stringify({ choices: [{ delta: { content: t } }] })}\n\n`).join('') + 'data: [DONE]\n\n';
-    await new Promise((r) => setTimeout(r, 2500));          // long enough for one approvals poll
+    await approvalPollAfter(approvalPolls);                   // the answer comes after one approvals poll
     return new Response(sse, { status: 200 });
   },
 };
@@ -701,9 +707,14 @@ test('repairs from the window: shown with the estimate, started only after agree
     assert.equal(r.status.dir, undefined, 'the window is not told where the copy is on disk');
     assert.equal(r.status.log, undefined);
     assert.deepEqual((await get('/api/repair/log')).lines, ['raw'], 'the raw output only on request');
-    assert.equal((await post('/api/repair/approve')).ok, true);
-    assert.equal(asked.at(-1)[1], process.pid, 'the watchdog waits for this Falcon to close');
-    await new Promise((resolve) => setTimeout(resolve, 1800));
+    // A fake clock for the 1.5 seconds Falcon waits before closing for the switch.
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      assert.equal((await post('/api/repair/approve')).ok, true);
+      assert.equal(asked.at(-1)[1], process.pid, 'the watchdog waits for this Falcon to close');
+      assert.deepEqual(stops, [], 'not closed before the wait');
+      mock.timers.tick(1600);
+    } finally { mock.timers.reset(); }
     assert.deepEqual(stops, ['switch'], 'Falcon closes so the new version can start');
     const page = await (await fetch(`${base}/workshop`)).text();
     assert.match(page, /Workshop/);
