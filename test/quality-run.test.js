@@ -472,3 +472,15 @@ check('test conversations on the separate engine look like the owner\'s window t
   assert.equal(windowStyleKey('quality-abc-slides-open'), key, 'the same test gets the same name');
   assert.notEqual(windowStyleKey('quality-abc-screen'), key);
 });
+
+check('sites: a group of ticked boxes is recorded whole, not just the last one ticked', async () => {
+  const { startSites } = await import('../scripts/quality/sites.mjs');
+  const sites = await startSites();
+  try {
+    const page = await (await fetch(sites.urls.order)).text();
+    assert.match(page, /querySelectorAll\('input\[name="'\+t\.name\+'"\]'\)/, 'the page reports every ticked box of the group');
+    await fetch(`http://127.0.0.1:${sites.port}/beacon`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'order', field: 'topping', value: 'bacon, mushroom' }) });
+    const typed = sites.snapshot().typed.find((t) => t.field === 'topping');
+    assert.equal(typed.value, 'bacon, mushroom');
+  } finally { await sites.close(); }
+});
